@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Allows the main window to manage repositories, dialogs and windows",
+  "windows": ["main"],
+  "permissions": ["allow-desktop-commands", "core:default", "core:window:allow-set-size", "core:window:allow-set-theme", "core:window:allow-start-dragging", "dialog:allow-open", "dialog:allow-save"]
+}

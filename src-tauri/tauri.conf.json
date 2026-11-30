@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Bushlark",
+  "version": "0.1.0",
+  "identifier": "com.yangsonhung.bushlark",
+  "build": {
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Bushlark",
+        "theme": "Dark",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "width": 800,
+        "height": 650,
+        "center": true,
+        "minWidth": 760,
+        "minHeight": 480
+      },
+      {
+        "label": "diff",
+        "title": "Diff",
+        "create": false,
+        "visible": false,
+        "focus": false,
+        "theme": "Dark",
+        "width": 1050,
+        "height": 700,
+        "center": true,
+        "preventOverflow": true,
+        "minWidth": 560,
+        "minHeight": 400
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+      "capabilities": ["main", "diff"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "resources": ["licenses/uiw-codemirror-themes.txt", "licenses/inter.txt", "licenses/jetbrains-mono.txt"],
+    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "macOS": { "minimumSystemVersion": "13.3" }
+  }
+}

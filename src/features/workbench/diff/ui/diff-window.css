@@ -1,0 +1,21 @@
+.diff-heading h2 {
+  flex: 1 1 auto;
+}
+
+.button.diff-placement-trigger {
+  flex: none;
+  min-height: 24px;
+  padding: 0 5px;
+  color: var(--muted);
+}
+
+.detached-diff-window {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.detached-diff-window > .diff-pane {
+  flex: 1;
+}

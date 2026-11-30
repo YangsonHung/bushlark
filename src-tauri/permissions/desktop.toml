@@ -1,0 +1,19 @@
+[[permission]]
+identifier = "allow-desktop-commands"
+description = "Allows the main window to invoke Bushlark desktop commands"
+commands.allow = [
+  "open_worktree",
+  "init_worktree",
+  "clone_worktree",
+  "close_worktree",
+  "read_history_page",
+  "read_history_refs",
+  "read_commit_details",
+  "read_commit_diff",
+  "read_status",
+  "read_diff",
+  "stage_hunk",
+  "rebase_action",
+  "record_history_timing",
+  "set_diff_window",
+]

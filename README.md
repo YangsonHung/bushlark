@@ -21,13 +21,11 @@ Bushlark uses system Git (`/usr/bin/git`). The macOS installer uses ad hoc signi
 
 ### Install on macOS with Homebrew
 
-Use this command once the Bushlark cask is published.
-
 ```sh
 brew install --cask yangsonhung/tap/bushlark
 ```
 
-The cask will download the Apple silicon DMG from GitHub Releases and verify its SHA-256 checksum. For the current release, use the manual installation steps. [Manual installation](#manual-installation)
+Homebrew downloads the Apple silicon DMG from GitHub Releases and verifies its SHA-256 checksum. [Homebrew tap](https://github.com/YangsonHung/homebrew-tap)
 
 ### Manual installation
 

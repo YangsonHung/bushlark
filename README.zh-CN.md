@@ -21,13 +21,11 @@ Bushlark 使用系统 Git（`/usr/bin/git`）。macOS 安装包采用临时签�
 
 ### macOS 使用 Homebrew 安装
 
-Bushlark Cask 发布后，使用以下命令安装。
-
 ```sh
 brew install --cask yangsonhung/tap/bushlark
 ```
 
-Cask 将从 GitHub Releases 下载 Apple 芯片版 DMG，并校验 SHA-256。当前版本请使用手动安装步骤。 [手动安装](#手动安装)
+Homebrew 会从 GitHub Releases 下载 Apple 芯片版 DMG，并校验 SHA-256。 [Homebrew tap](https://github.com/YangsonHung/homebrew-tap)
 
 ### 手动安装
 

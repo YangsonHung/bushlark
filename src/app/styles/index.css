@@ -1242,6 +1242,10 @@ svg {
   color: var(--warn);
 }
 
+.file-row-icon {
+  flex: none;
+}
+
 .file-row-path {
   display: flex;
   align-items: baseline;

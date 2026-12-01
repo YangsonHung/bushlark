@@ -26,6 +26,7 @@ GPUI 提供 Rust 界面、GPU 绘制和 `uniform_list` 定高虚拟列表，能�
 | CodeMirror 6 | `@codemirror/merge` `6.13.0`、`@codemirror/state` `6.7.6`、`@codemirror/view` `6.44.2` | 在 diff 标签页显示左右并排或单列的只读比较。 [CodeMirror Merge](https://codemirror.net/docs/ref/#merge) |
 | CodeMirror 语言支持 | `@codemirror/language` `6.13.1`、`@codemirror/language-data` `6.5.2` | 按文件名匹配语言，按需加载本地解析器。语法颜色由当前 CodeMirror 主题提供。 [CodeMirror 语言目录](https://github.com/codemirror/language-data) |
 | CodeMirror 主题 | `@uiw/codemirror-themes-all` `4.25.12`、`@lezer/highlight` `1.2.5` | 文本 Diff 可单独选择 45 款 UIW 主题。跟随界面时，配套的 UIW 主题沿用现有定义，其余配色从界面颜色变量生成。Lezer 标签用于设置语法颜色。 [UIW 主题集](https://github.com/uiwjs/react-codemirror) [Lezer 高亮](https://github.com/lezer-parser/highlight) |
+| 文件图标 | `@vscode-icons/vscode-icons-api` `1.0.4` | 提交文件树与工作区变更列表共用文件名映射和本地图标。 [vscode-icons API](https://github.com/vscode-icons/vscode-icons-api) |
 | 字体 | Inter `3.019` 与 JetBrains Mono `2.304` | 英文界面与代码的内置字体。设置中心为各区域保存字体偏好。 [Inter 许可证](../../src-tauri/licenses/inter.txt) [JetBrains Mono 许可证](../../src-tauri/licenses/jetbrains-mono.txt) |
 | Tailwind CSS | `tailwindcss` 和 `@tailwindcss/vite` 均为 `4.3.5` | 定义界面样式。 [Tailwind CSS 包](https://registry.npmjs.org/tailwindcss/4.3.5) |
 

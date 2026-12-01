@@ -212,6 +212,9 @@ importers:
       '@uiw/codemirror-themes-all':
         specifier: 4.25.12
         version: 4.25.12(@codemirror/language@6.13.1)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2)
+      '@vscode-icons/vscode-icons-api':
+        specifier: 1.0.4
+        version: 1.0.4
       lucide-react:
         specifier: 0.575.0
         version: 0.575.0(react@19.3.1)
@@ -1696,6 +1699,10 @@ packages:
 
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
+
+  '@vscode-icons/vscode-icons-api@1.0.4':
+    resolution: {integrity: sha512-OAc3vNUZQsbMj4NZgQ7Ptoj7i3ujXXDrIwD5AoUcNXt1mhzn9OD5Q97PVtPsPFSZLX3BJzZb9+CKce4kJfvfyQ==}
+    engines: {node: '>=22.18'}
 
   aria-hidden@1.2.6:
     resolution: {integrity: sha512-ik3ZgC9dY/lYVVM++OISsaYDeg1tb0VtP5uL3ouh1koGOaUMDPpbFIei4JkFimWUFPn90sbMNMXQAIVOlnYKJA==}
@@ -3896,6 +3903,8 @@ snapshots:
       vite: 8.4.0(@types/node@24.19.4)(jiti@2.7.0)
 
   '@vitest/spy@5.1.2': {}
+
+  '@vscode-icons/vscode-icons-api@1.0.4': {}
 
   aria-hidden@1.2.6:
     dependencies:

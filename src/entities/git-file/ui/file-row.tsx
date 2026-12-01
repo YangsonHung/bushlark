@@ -1,5 +1,8 @@
+import { lazy, Suspense } from "react";
 import { FileText, TriangleAlert } from "lucide-react";
 import { useI18n } from "@/shared/lib/i18n";
+
+const FileTypeIcon = lazy(() => import("@/entities/git-file/ui/file-type-icon"));
 
 const statusNames: Record<string, string> = {
   A: "新增",
@@ -57,7 +60,13 @@ export function FileRow({
         }}
         title={title}
       >
-        {statusCode === "U" ? <TriangleAlert size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
+        {statusCode === "U" ? (
+          <TriangleAlert size={14} aria-hidden="true" />
+        ) : (
+          <Suspense fallback={<FileText size={14} aria-hidden="true" />}>
+            <FileTypeIcon name={name} />
+          </Suspense>
+        )}
         <span className="file-row-path">
           <span className="file-name">{name}</span>
           {showDirectory && slash !== -1 && <span className="file-directory">{path.slice(0, slash)}</span>}

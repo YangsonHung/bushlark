@@ -29,6 +29,8 @@ flowchart LR
 
 基础按钮由 `src/shared/ui/button` 提供。确认行为使用 Radix UI，可拖动分栏使用 `react-resizable-panels`。Git 返回的错误消息用于说明具体失败原因。
 
+提交文件树和工作区变更列表共用 `FileRow`。vscode-icons 优先匹配完整文件名，再匹配最长后缀，未知类型显示通用图标。图标随应用打包，按界面明暗切换。文件行首次显示时加载映射。冲突文件显示警告图标，右侧徽标标记 Git 状态。 [文件图标许可](../../../src-tauri/licenses/vscode-icons.txt)
+
 ## 设置中心
 
 从启动页左下角、工作台工具栏的齿轮或 `⌘,` 打开设置。Rebased 通过 `ShowSettingsAction` 打开统一的 `SettingsDialog`，外观页在主题下拉框改变时更新界面。 [设置入口](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/actions/ShowSettingsAction.java) [设置对话框](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/openapi/options/newEditor/SettingsDialog.java) [外观设置](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/ui/AppearanceConfigurable.kt)
@@ -116,6 +118,8 @@ Bushlark 用 CodeMirror 的 `Chunk.build` 计算显示区块，依据两份编�
 用离屏 WebKit 加载构建产物并模拟 Tauri 请求。逐项切换 45 个编辑器主题，核对英文默认值、语言即时预览、已显示错误随语言更新、取消回退和重载恢复。双栏与单列均显示所选主题和对应的折叠文案。
 
 在 macOS arm64 上用离屏 WebKit 验证九款新增界面主题。启动页和工作台均支持即时预览、取消回退和确认后重载恢复。独立 Diff 窗口的双栏与单列均应用界面主题，同时支持单独选择 Diff 主题。界面文字与背景的抽查组合达到 4.5:1。
+
+用离屏 WebKit 验证提交文件树和变更列表加载本地 SVG。场景覆盖大小写后缀、复合后缀、完整文件名、未知类型、冲突状态，以及切到浅色时更换 JSON 图标。
 
 字体验收分启动页和工作台运行。核对四个内置字重加载、中文界面字体、六组设置的作用范围、预览回退与重载恢复，以及切换字体后保留当前 diff 编辑器。
 

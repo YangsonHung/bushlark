@@ -24,6 +24,7 @@ GPUI 提供 Rust 界面、GPU 绘制和 `uniform_list` 定高虚拟列表，能�
 | Node.js 和 pnpm | Node.js `24.22.3` LTS，pnpm `12.23.0` | 管理前端依赖并运行构建和测试。 [Node.js 发布公告](https://nodejs.org/en/blog/release/v24.22.3) [pnpm 包](https://registry.npmjs.org/pnpm/12.23.0) |
 | 界面组件 | `radix-ui` `1.8.1`，`react-resizable-panels` `4.27.0` | 确认对话框与可拖动分栏。样式由项目内的界面组件维护。 [Radix 包](https://registry.npmjs.org/radix-ui/1.8.1) [分栏组件](https://registry.npmjs.org/react-resizable-panels/4.27.0) |
 | CodeMirror 6 | `@codemirror/merge` `6.13.0`、`@codemirror/state` `6.7.6`、`@codemirror/view` `6.44.2` | 在 diff 标签页显示左右并排或单列的只读比较。 [CodeMirror Merge](https://codemirror.net/docs/ref/#merge) |
+| CodeMirror 语言支持 | `@codemirror/language` `6.13.1`、`@codemirror/language-data` `6.5.2` | 按文件名匹配语言，按需加载本地解析器。语法颜色由当前 CodeMirror 主题提供。 [CodeMirror 语言目录](https://github.com/codemirror/language-data) |
 | CodeMirror 主题 | `@uiw/codemirror-themes-all` `4.25.12` | 待打开文本 diff 时加载 UIW 主题集。界面提供 45 款不同主题与变体。 [UIW 主题集](https://github.com/uiwjs/react-codemirror) |
 | 字体 | Inter `3.019` 与 JetBrains Mono `2.304` | 英文界面与代码的内置字体。设置中心为各区域保存字体偏好。 [Inter 许可证](../../src-tauri/licenses/inter.txt) [JetBrains Mono 许可证](../../src-tauri/licenses/jetbrains-mono.txt) |
 | Tailwind CSS | `tailwindcss` 和 `@tailwindcss/vite` 均为 `4.3.5` | 定义界面样式。 [Tailwind CSS 包](https://registry.npmjs.org/tailwindcss/4.3.5) |

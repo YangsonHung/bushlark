@@ -1,6 +1,8 @@
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { uncollapseUnchanged, unifiedMergeView } from "@codemirror/merge";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { LanguageDescription, type LanguageSupport } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { getChunks, getOriginalDoc, originalDocChangeEffect, uncollapseUnchanged, unifiedMergeView } from "@codemirror/merge";
+import { ChangeSet, Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { editorThemeExtensions } from "@/features/workbench/diff/lib/editor-theme-extensions";
 import { createSplitDiffView } from "@/features/workbench/diff/model/split-diff-view";
@@ -15,6 +17,14 @@ type ActiveDiff =
   | { kind: "split"; view: ReturnType<typeof createSplitDiffView> }
   | { kind: "unified"; view: EditorView };
 
+interface DiffEditorProps {
+  documents: DiffDocuments;
+  layout: DiffLayout;
+  beforeLabel: string;
+  afterLabel: string;
+  anchor: DiffAnchor | null;
+}
+
 const readOnlyEditor = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
 
 function localizedEditor(label: string, phrases: Extension): Extension {
@@ -24,19 +34,42 @@ function localizedEditor(label: string, phrases: Extension): Extension {
   ];
 }
 
-export default function CodeMirrorDiff({
+export default function CodeMirrorDiff({ path, ...props }: DiffEditorProps & { path: string; fallback: ReactNode }) {
+  const filename = path.slice(path.lastIndexOf("/") + 1);
+  const lowercaseFilename = filename.toLowerCase();
+  const language = LanguageDescription.matchFilename(languages, filename) ??
+    (filename === lowercaseFilename ? null : LanguageDescription.matchFilename(languages, lowercaseFilename));
+  return <DiffWithLanguage key={language?.name} language={language} {...props} />;
+}
+
+function DiffWithLanguage({ language, fallback, ...props }: DiffEditorProps & {
+  language: LanguageDescription | null;
+  fallback: ReactNode;
+}) {
+  const [support, setSupport] = useState<LanguageSupport | null | undefined>(() => language ? language.support : null);
+
+  useEffect(() => {
+    if (language === null || support !== undefined) return;
+    let active = true;
+    function finish(nextSupport: LanguageSupport | null) {
+      if (active) setSupport(nextSupport);
+    }
+    void language.load().then(finish, () => finish(null));
+    return () => { active = false; };
+  }, [language, support]);
+
+  // The unified deletion widgets use the language from the initial editor state.
+  return support === undefined ? fallback : <DiffEditor {...props} support={support} />;
+}
+
+function DiffEditor({
   documents: { before, after },
   layout,
   beforeLabel,
   afterLabel,
   anchor,
-}: {
-  documents: DiffDocuments;
-  layout: DiffLayout;
-  beforeLabel: string;
-  afterLabel: string;
-  anchor: DiffAnchor | null;
-}) {
+  support,
+}: DiffEditorProps & { support: LanguageSupport | null }) {
   const container = useRef<HTMLDivElement>(null);
   const editor = useRef<ActiveDiff | null>(null);
   const appearance = useContext(AppearanceContext);
@@ -54,10 +87,13 @@ export default function CodeMirrorDiff({
   const afterLocalization = useMemo(() => localizedEditor(afterLabel, phrases), [afterLabel, phrases]);
   const [themeSlot] = useState(() => new Compartment());
   const [localizationSlot] = useState(() => new Compartment());
-  const createExtensions = useEffectEvent(() => ({
-    before: [readOnlyEditor, themeSlot.of(theme), localizationSlot.of(beforeLocalization)],
-    after: [readOnlyEditor, themeSlot.of(theme), localizationSlot.of(afterLocalization)],
-  }));
+  const createExtensions = useEffectEvent(() => {
+    const common = [readOnlyEditor, themeSlot.of(theme), support?.extension ?? []];
+    return {
+      before: [common, localizationSlot.of(beforeLocalization)],
+      after: [common, localizationSlot.of(afterLocalization)],
+    };
+  });
 
   useEffect(() => {
     const parent = container.current;
@@ -96,9 +132,17 @@ export default function CodeMirrorDiff({
     const active = editor.current;
     if (!active) return;
 
-    function reconfigure(view: EditorView, localization: Extension) {
+    const reconfigure = (view: EditorView, localization: Extension) => {
       const effects = [];
-      if (themeSlot.get(view.state) !== theme) effects.push(themeSlot.reconfigure(theme));
+      if (themeSlot.get(view.state) !== theme) {
+        effects.push(themeSlot.reconfigure(theme));
+        if (active.kind === "unified" && support && getChunks(view.state)?.chunks.some(({ fromA, toA }) => fromA < toA)) {
+          // Merge caches deleted widgets with the previous theme's token classes.
+          const original = getOriginalDoc(view.state);
+          const changes = ChangeSet.of({ from: 0, to: original.length, insert: original }, original.length);
+          effects.push(originalDocChangeEffect(view.state, changes));
+        }
+      }
       if (localizationSlot.get(view.state) !== localization) effects.push(localizationSlot.reconfigure(localization));
       if (effects.length === 0) return;
 
@@ -106,7 +150,7 @@ export default function CodeMirrorDiff({
       view.dispatch({ effects });
       // Changing phrases redraws the document before CodeMirror processes scroll effects.
       view.dispatch({ effects: scrollPosition });
-    }
+    };
 
     if (active.kind === "split") {
       reconfigure(active.view.before, beforeLocalization);
@@ -115,7 +159,7 @@ export default function CodeMirrorDiff({
     } else {
       reconfigure(active.view, afterLocalization);
     }
-  }, [afterLocalization, beforeLocalization, localizationSlot, theme, themeSlot]);
+  }, [afterLocalization, beforeLocalization, localizationSlot, support, theme, themeSlot]);
 
   useEffect(() => {
     function measureFont() {

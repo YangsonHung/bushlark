@@ -16,6 +16,10 @@
   flex-direction: column;
 }
 
+.detached-diff-window:focus {
+  outline: none;
+}
+
 .detached-diff-window > .diff-pane {
   flex: 1;
 }

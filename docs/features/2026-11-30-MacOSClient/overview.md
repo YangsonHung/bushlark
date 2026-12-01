@@ -22,7 +22,7 @@ macOS 安装包适用于 Apple Silicon。应用用 Tauri 2 和 React 19 渲染�
 
 变更列表按未暂存、已暂存和冲突分组。文件同时有两侧改动时，可从对应分组打开 diff。分支树按本地分支、远程跟踪分支和标签分组。选择引用改变历史范围，顶部的工作树分支由 Git 状态显示。
 
-文本 diff 使用 CodeMirror 6，默认左右并排，也可切换单列。Git 补丁用于区块暂存，并为二进制文件、冲突和文件模式变化提供预览。 [前端 diff 交互](frontend-implementation.md#区块暂存和-rebase)
+文本 diff 使用 CodeMirror 6，默认左右并排，也可切换单列。两种布局都按文件名识别代码语言并应用当前主题的语法配色。Git 补丁用于区块暂存，并为二进制文件、冲突和文件模式变化提供预览。 [前端 diff 交互](frontend-implementation.md#区块暂存和-rebase)
 
 源码对照以 Rebased `1.1.24` 为准。启动窗口采用 `FlatWelcomeFrame` 的 800 × 650 默认尺寸，并参考 `TabbedWelcomeScreen` 的 224 点侧栏。日志工作台参考 `MainFrame` 的文件、详情分割和 `VcsLogGraphTable` 的隐形列头。 [启动窗口](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/openapi/wm/impl/welcomeScreen/FlatWelcomeFrame.kt) [侧栏](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/openapi/wm/impl/welcomeScreen/TabbedWelcomeScreen.java) [日志分割](https://github.com/DetachHead/rebased/blob/1.1.24/platform/vcs-log/impl/src/com/intellij/vcs/log/ui/frame/MainFrame.java) [日志表](https://github.com/DetachHead/rebased/blob/1.1.24/platform/vcs-log/impl/src/com/intellij/vcs/log/ui/table/VcsLogGraphTable.java)
 
@@ -150,6 +150,8 @@ React 使用 `invoke(command, { request })`。字段使用 camelCase，命令名
 
 - `cargo test --workspace --release` 通过 15 项测试，覆盖比较文本、无末尾换行、二进制回退、区块暂存和 rebase 恢复。`pnpm test` 通过 13 项。
 - 在模拟 DOM 中运行构建后的前端，并用临时仓库连接真实 Rust 核心与系统 Git。验证已暂存、未暂存和历史比较，左右并排与单列切换，历史只读和二进制补丁显示。
+- 验收语法高亮时，分别检查左右并排的两侧和单列的新增与删除行。用 TypeScript、Rust 和 `Dockerfile` 覆盖扩展名与完整文件名匹配，再用未知扩展名核对纯文本显示。
+- 在 macOS arm64 上用 Vitest 和临时 Happy DOM 验证上述场景、切换主题后的删除行配色、快速切换文件和解析器加载失败回退。`pnpm check:boundaries`、`pnpm test` 和输出到临时目录的生产构建均通过。构建生成独立解析器资源，并将其许可证写入 `frontend-notices.md`。
 - 在单列视图选择第二个 Git 区块并暂存。用系统 Git 核对原有暂存内容、选中区块和未选改动，比较暂存前后的 `HEAD` 与工作区文件哈希。
 - CodeMirror 版 arm64 发布包位于 `target/release/bundle/macos/Bushlark.app`。包内包含按需加载的编辑器资源，已通过签名与启动检查。
 

@@ -100,6 +100,7 @@ Diff 默认在工作台的编辑器标签页打开。通过 Diff 工具栏的显
 - 左侧按暂存与工作区状态分组。同一文件在两侧有改动时可出现在两组，打开中央 diff 时保留所选分组作为初始视图。冲突文件集中在冲突组。
 - 中央 diff 用判别字段记录来源。工作树来源持有 `worktreeId`、`fileId` 与分组。历史来源还绑定 `historyId`、提交 OID 和文件标识。同一工作台内切换文件时沿用用户选择的 diff 布局。
 - 比较结果有 `DiffDocuments` 时，用 CodeMirror 只读展示 `before` 与 `after`。只有行尾符不同、或无法组成文本比较时，显示 Git 补丁。
+- 文本比较用 CodeMirror 官方语言目录匹配文件名，按需加载解析器。左右并排和单列沿用当前主题的语法配色。无法识别语言或解析器加载失败时，以纯文本显示比较。
 - 未暂存 diff 有 `selection` 时，用户可以定位上一个或下一个 Git 区块。点击**暂存区块**时，界面把 Rust 返回的 `diffId` 和对应 Git 区块的 `hunkIndex` 交给 `stage_hunk`。暂存完成后刷新变更分组和当前 diff。收到 `stale_diff` 时提示“改动已变化，请重新选择区块”，用新 diff 替换区块选择。
 - `RebaseBanner` 由 `RebaseState` 驱动。`idle` 时显示正常状态，`conflicted` 时用 `fileIds` 匹配文件列表里的冲突路径并开放刷新、中止，`can_continue` 时开放继续和中止。用户在外部解决并暂存冲突后，通过**刷新**更新按钮可用性。
 - 中止对话框说明操作会恢复到 rebase 开始前的状态。用户确认后才调用 `rebase_action`。若继续后又遇到冲突，按响应里的新 `snapshot.rebase` 刷新冲突列表。失败时显示 Git 操作结果，保留可用的恢复操作。

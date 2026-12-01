@@ -21,6 +21,7 @@ interface LayoutPreference {
 }
 
 interface Comparison {
+  path: string;
   text: string;
   documents: DiffDocuments | null;
   beforeLabel: string;
@@ -137,6 +138,7 @@ function gitHunkAnchor({ text }: Hunk): DiffAnchor | null {
 }
 
 function TextComparison({
+  path,
   documents,
   beforeLabel,
   afterLabel,
@@ -189,18 +191,20 @@ function TextComparison({
         </div>
       )}
       <CodeMirrorDiff
+        path={path}
         documents={documents}
         layout={layout}
         beforeLabel={beforeLabel}
         afterLabel={afterLabel}
         anchor={hunk ? gitHunkAnchor(hunk) : null}
+        fallback={<LoadingDiff />}
       />
     </>
   );
 }
 
 function DiffComparison({
-  comparison: { text, documents, beforeLabel, afterLabel },
+  comparison: { path, text, documents, beforeLabel, afterLabel },
   layout,
   onLayoutChange,
   staging,
@@ -230,6 +234,7 @@ function DiffComparison({
         <Suspense fallback={<LoadingDiff />}>
           <TextComparison
             key={staging?.selection.diffId}
+            path={path}
             documents={editorDocuments}
             beforeLabel={t(beforeLabel)}
             afterLabel={t(afterLabel)}
@@ -246,7 +251,8 @@ function DiffComparison({
   );
 }
 
-function WorktreeComparison({ diff, group, busy, comparisonGroup, onComparisonChange, onStage, ...layoutProps }: LayoutPreference & {
+function WorktreeComparison({ path, diff, group, busy, comparisonGroup, onComparisonChange, onStage, ...layoutProps }: LayoutPreference & {
+  path: string;
   diff: FileDiff;
   group: ChangeGroup;
   busy: boolean;
@@ -264,7 +270,7 @@ function WorktreeComparison({ diff, group, busy, comparisonGroup, onComparisonCh
     : null;
 
   return (
-    <DiffComparison comparison={comparison} staging={staging} {...layoutProps}>
+    <DiffComparison comparison={{ path, ...comparison }} staging={staging} {...layoutProps}>
       {hasStaged && hasUnstaged ? (
         <div className="diff-options" role="group" aria-label={t("比较范围")}>
           <Button variant="quiet" aria-pressed={!showStaged} onClick={() => onComparisonChange("unstaged")}>
@@ -318,6 +324,7 @@ export function DiffPane({
         {content.kind === "commit" && content.view.kind === "ready" && (
           <DiffComparison
             comparison={{
+              path: source.path,
               text: content.view.value.text,
               documents: content.view.value.documents,
               beforeLabel: "修改前",
@@ -330,6 +337,7 @@ export function DiffPane({
         )}
         {content.kind === "worktree" && content.view.kind === "ready" && (
           <WorktreeComparison
+            path={source.path}
             diff={content.view.value}
             group={content.source.group}
             busy={busy}

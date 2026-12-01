@@ -13,7 +13,7 @@ Bushlark 是一款 macOS 桌面 Git 客户端。用提交图追查变更，在�
 - **文件比较。** 支持编辑器标签页和独立窗口，也可在双栏与单列之间切换。双栏用色带连接对应的变更，支持联动滚动。
 - **区块暂存。** 暂存已跟踪文本文件的所选区块，保留已有暂存和其他未选改动。
 - **Rebase 恢复。** 重开同一工作树后，可以继续或中止在终端发起的交互式 rebase。
-- **设置中心。** 在**设置 → 外观**中可选择 45 款 UIW diff 主题。在**设置 → 字体**中可为各界面区域选择字体。在**设置 → 语言**中可切换英文和简体中文，默认英文。
+- **设置中心。** 在**设置 → 外观**中可选择 12 款界面主题，也可单独设置 Diff 主题。在**设置 → 字体**中可为各界面区域选择字体。在**设置 → 语言**中可切换英文和简体中文，默认英文。
 
 ## 安装
 
@@ -116,4 +116,4 @@ macOS 安装包含第三方声明和适用 MPL 的 Rust 依赖的对应源码。
 
 ## 致谢
 
-Bushlark 的 Git 工作流受 Rebased 启发。Diff 编辑器使用 UIW 提供的 CodeMirror 主题集。应用按 SIL 开源字体许可证分发 Inter 和 JetBrains Mono。 [Rebased](https://github.com/DetachHead/rebased) [主题许可证](src-tauri/licenses/uiw-codemirror-themes.txt) [Inter 许可证](src-tauri/licenses/inter.txt) [JetBrains Mono 许可证](src-tauri/licenses/jetbrains-mono.txt)
+Bushlark 的 Git 工作流受 Rebased 启发。部分界面配色改编自开源项目。Diff 编辑器使用 UIW 提供的 CodeMirror 主题集。应用按 SIL 开源字体许可证分发 Inter 和 JetBrains Mono。 [Rebased](https://github.com/DetachHead/rebased) [界面主题声明](src-tauri/licenses/interface-themes.txt) [Diff 主题许可证](src-tauri/licenses/uiw-codemirror-themes.txt) [Inter 许可证](src-tauri/licenses/inter.txt) [JetBrains Mono 许可证](src-tauri/licenses/jetbrains-mono.txt)

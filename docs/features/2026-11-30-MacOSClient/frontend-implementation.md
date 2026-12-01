@@ -33,7 +33,7 @@ flowchart LR
 
 从启动页左下角、工作台工具栏的齿轮或 `⌘,` 打开设置。Rebased 通过 `ShowSettingsAction` 打开统一的 `SettingsDialog`，外观页在主题下拉框改变时更新界面。 [设置入口](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/actions/ShowSettingsAction.java) [设置对话框](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/openapi/options/newEditor/SettingsDialog.java) [外观设置](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/ui/AppearanceConfigurable.kt)
 
-外观页的界面主题提供 **Darcula**、**VS Code 深色**和 **VS Code 浅色**。Diff 默认跟随界面主题，也可从 UIW 的 45 款主题中单独选择。语言页默认使用英语，可切换为简体中文。
+外观页提供 12 款界面主题，包括 Darcula、VS Code 深色和浅色，以及 IntelliJ Light、IntelliJ Dark、GitHub Primer Light、GitHub Primer Dark、Catppuccin Latte、Catppuccin Mocha、Rosé Pine Dawn、Solarized Light、Solarized Dark。Diff 默认跟随界面主题，也可从 UIW 的 45 款主题中单独选择。语言页默认使用英语，可切换为简体中文。 [配色来源与许可](../../../src-tauri/licenses/interface-themes.txt)
 
 字体页可为全局界面、仓库启动页、分支与变更侧栏、提交记录、提交详情和 diff 分别选择字体。Rebased 的英文界面用 Inter，中文等东亚语言环境选用系统界面字体，编辑器默认用 JetBrains Mono。Bushlark 内置本机 Rebased 1.1.24 同款的 Inter 3.019 和 JetBrains Mono 2.304。 [界面字体选择](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/ui/laf/LafManagerImpl.kt#L1437) [编辑器默认字体](https://github.com/DetachHead/rebased/blob/1.1.24/platform/editor-ui-api/src/com/intellij/openapi/editor/colors/FontPreferences.java#L75)
 
@@ -114,6 +114,8 @@ Bushlark 用 CodeMirror 的 `Chunk.build` 计算显示区块，依据两份编�
 ## 验证
 
 用离屏 WebKit 加载构建产物并模拟 Tauri 请求。逐项切换 45 个编辑器主题，核对英文默认值、语言即时预览、已显示错误随语言更新、取消回退和重载恢复。双栏与单列均显示所选主题和对应的折叠文案。
+
+在 macOS arm64 上用离屏 WebKit 验证九款新增界面主题。启动页和工作台均支持即时预览、取消回退和确认后重载恢复。独立 Diff 窗口的双栏与单列均应用界面主题，同时支持单独选择 Diff 主题。界面文字与背景的抽查组合达到 4.5:1。
 
 字体验收分启动页和工作台运行。核对四个内置字重加载、中文界面字体、六组设置的作用范围、预览回退与重载恢复，以及切换字体后保留当前 diff 编辑器。
 

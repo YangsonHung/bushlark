@@ -13,7 +13,7 @@ Bushlark is a desktop Git client for macOS. Trace changes in the commit graph, c
 - **Diff views.** Open comparisons in an editor tab or a separate window. Switch between side-by-side and unified views. In the side-by-side view, ribbons connect corresponding changes and the panes scroll together.
 - **Hunk staging.** Stage selected hunks in tracked text files while preserving previously staged changes and unselected edits.
 - **Rebase recovery.** Reopen the same worktree to continue or abort an interactive rebase started in the terminal.
-- **Settings.** Choose from 45 UIW diff themes under **Settings → Appearance**. Under **Settings → Fonts**, set the font family for each workspace area. Under **Settings → Language**, choose English (the default) or Simplified Chinese.
+- **Settings.** Under **Settings → Appearance**, choose from 12 interface themes or set a separate diff theme. Under **Settings → Fonts**, set the font family for each workspace area. Under **Settings → Language**, choose English (the default) or Simplified Chinese.
 
 ## Installation
 
@@ -116,4 +116,4 @@ The macOS package includes third-party notices and copies of the corresponding s
 
 ## Acknowledgments
 
-Bushlark's Git workflows draw on Rebased. The diff editor uses UIW's CodeMirror themes. The app bundles Inter and JetBrains Mono under the SIL Open Font License. [Rebased](https://github.com/DetachHead/rebased) [Theme license](src-tauri/licenses/uiw-codemirror-themes.txt) [Inter license](src-tauri/licenses/inter.txt) [JetBrains Mono license](src-tauri/licenses/jetbrains-mono.txt)
+Bushlark's Git workflows draw on Rebased. Its interface includes palettes adapted from open-source projects, and its diff editor uses UIW's CodeMirror themes. The app bundles Inter and JetBrains Mono under the SIL Open Font License. [Rebased](https://github.com/DetachHead/rebased) [Interface theme notices](src-tauri/licenses/interface-themes.txt) [Diff theme license](src-tauri/licenses/uiw-codemirror-themes.txt) [Inter license](src-tauri/licenses/inter.txt) [JetBrains Mono license](src-tauri/licenses/jetbrains-mono.txt)

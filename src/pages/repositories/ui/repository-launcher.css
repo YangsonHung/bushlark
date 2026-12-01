@@ -20,7 +20,7 @@
   --launcher-sidebar: var(--surface);
   --launcher-divider: #404040;
   --launcher-recent-selection: #484a4d;
-  --launcher-action-fill: #4c5052;
+  --launcher-action-fill: var(--chrome);
   --launcher-action-border: #606365;
 }
 

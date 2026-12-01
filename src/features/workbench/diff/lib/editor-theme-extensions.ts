@@ -1,4 +1,7 @@
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import {
   abcdef,
   abyss,
@@ -46,9 +49,38 @@ import {
   xcodeDark,
   xcodeLight,
 } from "@uiw/codemirror-themes-all";
+import type { Appearance } from "@/shared/lib/appearance";
 import type { EditorThemeOption } from "@/shared/lib/editor-themes";
 
-export const editorThemeExtensions: Record<EditorThemeOption["id"], Extension> = {
+const appearanceSyntax = syntaxHighlighting(HighlightStyle.define([
+  { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
+  { tag: [tags.string, tags.regexp, tags.special(tags.string)], color: "var(--lane-green)" },
+  { tag: [tags.keyword, tags.operatorKeyword], color: "var(--lane-violet)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--lane-rust)" },
+  { tag: [tags.typeName, tags.className], color: "var(--lane-amber)" },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: "var(--lane-blue)" },
+  { tag: [tags.tagName, tags.attributeName], color: "var(--lane-rose)" },
+  { tag: tags.invalid, color: "var(--danger)" },
+]));
+
+function interfaceEditorTheme(dark: boolean): Extension {
+  return [
+    EditorView.theme({
+      "&": { backgroundColor: "var(--surface)", color: "var(--ink)" },
+      ".cm-gutters": { backgroundColor: "var(--paper)", color: "var(--muted)", border: "none" },
+      ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection": {
+        backgroundColor: "var(--accent-light)",
+      },
+      ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--ink)" },
+    }, { dark }),
+    appearanceSyntax,
+  ];
+}
+
+const interfaceLight = interfaceEditorTheme(false);
+const interfaceDark = interfaceEditorTheme(true);
+
+export const editorThemeExtensions: Record<EditorThemeOption["id"] | Appearance["id"], Extension> = {
   abcdef,
   abyss,
   "android-studio": androidstudio,
@@ -59,6 +91,8 @@ export const editorThemeExtensions: Record<EditorThemeOption["id"], Extension> =
   "basic-light": basicLight,
   bbedit,
   bespin,
+  "catppuccin-latte": interfaceLight,
+  "catppuccin-mocha": interfaceDark,
   "console-dark": consoleDark,
   "console-light": consoleLight,
   copilot,
@@ -71,6 +105,8 @@ export const editorThemeExtensions: Record<EditorThemeOption["id"], Extension> =
   "github-light": githubLight,
   "gruvbox-dark": gruvboxDark,
   "gruvbox-light": gruvboxLight,
+  "intellij-dark": interfaceDark,
+  "intellij-light": interfaceLight,
   kimbie,
   "material-dark": materialDark,
   "material-light": materialLight,
@@ -81,6 +117,7 @@ export const editorThemeExtensions: Record<EditorThemeOption["id"], Extension> =
   okaidia,
   "quiet-light": quietlight,
   red,
+  "rose-pine-dawn": interfaceLight,
   "solarized-dark": solarizedDark,
   "solarized-light": solarizedLight,
   sublime,

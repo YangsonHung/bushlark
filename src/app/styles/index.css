@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./appearance-themes.css";
 
 @font-face {
   font-family: "Inter";
@@ -34,10 +35,10 @@
 
 :root {
   color-scheme: dark;
-  --ink: #e4e4e4;
-  --muted: #b6b8bb;
+  --ink: #bcbcbc;
+  --muted: #b1b5b9;
   --chrome: #3d3f41;
-  --chrome-text: #eceef0;
+  --chrome-text: #c4c6c8;
   --chrome-hover: #4b4e50;
   --chrome-line: #73767b;
   --surface: #2b2b2b;
@@ -114,10 +115,10 @@
 
 :root[data-theme="vscode-dark"] {
   color-scheme: dark;
-  --ink: #e4e4e4;
-  --muted: #b3b3b3;
+  --ink: #bdbdbd;
+  --muted: #a7a8ab;
   --chrome: #252526;
-  --chrome-text: #efeff1;
+  --chrome-text: #c4c4c8;
   --chrome-hover: #36363a;
   --chrome-line: #606367;
   --surface: #1e1e1e;
@@ -1178,11 +1179,12 @@ svg {
   background: var(--surface);
 }
 
-:root[data-theme="darcula"] :is(.history-search-field, .reference-row[aria-pressed="true"]) {
-  background: #484a4d;
+:root[data-theme="darcula"] .history-search-field {
+  background: var(--chrome);
 }
 
 :root[data-theme="darcula"] .reference-row[aria-pressed="true"] {
+  background: #484a4d;
   color: var(--ink);
 }
 

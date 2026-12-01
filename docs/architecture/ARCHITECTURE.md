@@ -98,4 +98,6 @@ Rust 在批次间保留尚未显示的父提交所在列。React 只挂载视口
 
 ## 构建与验收
 
-使用 `pnpm package:macos` 生成 macOS 验收包。前端依赖声明和 Tailwind CSS 许可证随应用打包。界面以发布版 `.app` 验收，Git 写入用临时仓库复验。 [构建安装包](../../README.zh-CN.md#构建安装包) [实施与验收](../features/2026-11-30-MacOSClient/overview.md#实施与验收)
+使用 `pnpm package:macos` 生成 macOS 验收包。打包从锁定的 Apple 芯片 Cargo 依赖图生成 Rust 第三方声明，并附上适用 MPL 的依赖源码。项目许可证、前端依赖声明、字体许可证及 Rust 声明均位于应用包的 `Contents/Resources/licenses/`。界面以发布版 `.app` 验收，Git 写入用临时仓库复验。 [构建安装包](../../README.zh-CN.md#构建安装包) [实施与验收](../features/2026-11-30-MacOSClient/overview.md#实施与验收)
+
+Cargo 发行包省略许可文件时，按 crate 名称与锁定版本查询补充声明。objc2 系列使用对应提交的上游许可说明和 MIT 正文，`alloc-stdlib` 使用对应提交的 BSD 声明。来自 registry 的 MPL 源码使用原始归档，并按 `Cargo.lock` 核对 SHA-256。 [版本映射](../../src-tauri/licenses/rust-license-overrides.json) [objc2 源码许可](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md) [alloc-stdlib 源码许可](https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE)

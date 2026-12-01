@@ -10,8 +10,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeRustDistributionNotices } from "./rust-distribution-notices.mjs";
 
 function run(command, args) {
   return execFileSync(command, args, {
@@ -57,34 +58,6 @@ const appName = productName + ".app";
 const appPath = join(targetRoot, "release", "bundle", "macos", appName);
 
 runTauri("build", "--no-bundle");
-run("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
-  ObjC.import("AppKit");
-  function run([identifier]) {
-    const runningApplications = () =>
-      $.NSRunningApplication.runningApplicationsWithBundleIdentifier(identifier);
-    const applications = runningApplications();
-    for (let index = 0; index < applications.count; index++) {
-      // JXA invokes Objective-C methods without arguments through property access.
-      void applications.objectAtIndex(index).terminate;
-    }
-
-    const deadline = Date.now() + 10000;
-    while (runningApplications().count > 0) {
-      if (Date.now() >= deadline) {
-        throw new Error("Bushlark is still running. Quit it and run packaging again.");
-      }
-      $.NSThread.sleepForTimeInterval(0.1);
-    }
-  }
-`, identifier]);
-if (lstatSync(appPath, { throwIfNoEntry: false })) {
-  trash(appPath);
-}
-const resources = Object.fromEntries(bundle.resources.map((path) => [path, path]));
-resources["../dist/frontend-notices.md"] = "licenses/frontend-notices.md";
-resources["../node_modules/tailwindcss/LICENSE"] = "licenses/tailwindcss.txt";
-runTauri("bundle", "--bundles", "app", "--config", JSON.stringify({ bundle: { resources } }));
-
 const releaseRoot = join(targetRoot, "macos-release");
 const releasePath = join(releaseRoot, version);
 const dmgName = productName + "_" + version + "_aarch64.dmg";
@@ -94,6 +67,41 @@ mkdirSync(releaseRoot, { recursive: true });
 const stagingPath = mkdtempSync(join(releaseRoot, ".package-"));
 
 try {
+  const resources = Object.fromEntries(bundle.resources.map((path) => [path, path]));
+  resources["../dist/frontend-notices.md"] = "licenses/frontend-notices.md";
+  resources["../node_modules/tailwindcss/LICENSE"] = "licenses/tailwindcss.txt";
+  resources["../LICENSE"] = "licenses/bushlark.txt";
+  resources["licenses/mpl-2.0.txt"] = "licenses/mpl-2.0.txt";
+  for (const file of writeRustDistributionNotices(projectRoot, stagingPath)) {
+    const source = relative(join(projectRoot, "src-tauri"), join(stagingPath, file));
+    resources[source] = "licenses/" + file;
+  }
+
+  run("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
+    ObjC.import("AppKit");
+    function run([identifier]) {
+      const runningApplications = () =>
+        $.NSRunningApplication.runningApplicationsWithBundleIdentifier(identifier);
+      const applications = runningApplications();
+      for (let index = 0; index < applications.count; index++) {
+        // JXA invokes Objective-C methods without arguments through property access.
+        void applications.objectAtIndex(index).terminate;
+      }
+
+      const deadline = Date.now() + 10000;
+      while (runningApplications().count > 0) {
+        if (Date.now() >= deadline) {
+          throw new Error("Bushlark is still running. Quit it and run packaging again.");
+        }
+        $.NSThread.sleepForTimeInterval(0.1);
+      }
+    }
+  `, identifier]);
+  if (lstatSync(appPath, { throwIfNoEntry: false })) {
+    trash(appPath);
+  }
+  runTauri("bundle", "--bundles", "app", "--config", JSON.stringify({ bundle: { resources } }));
+
   const imageRoot = join(stagingPath, "image");
   const stagedApp = join(imageRoot, appName);
   const stagedRelease = join(stagingPath, "release");

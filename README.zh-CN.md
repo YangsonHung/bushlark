@@ -4,7 +4,7 @@
 
 <img src="src-tauri/icons/icon.png" alt="Bushlark 应用图标" width="88">
 
-Bushlark 是一款 macOS 桌面 Git 客户端。用提交图追查变更，在双栏 diff 中比对文件，再把选中的改动加入暂存区。
+Bushlark 是一款 macOS 桌面 Git 客户端。用提交图追查变更，在双栏 diff 中比对文件，再把选中的改动加入暂存区。 [下载安装包](https://github.com/YangsonHung/bushlark/releases/latest)
 
 ## 功能
 
@@ -21,17 +21,17 @@ Bushlark 使用系统 Git（`/usr/bin/git`）。macOS 安装包采用临时签�
 
 ### macOS 使用 Homebrew 安装
 
-远程 DMG 和 Bushlark Cask 发布后，使用以下命令安装。
+Bushlark Cask 发布后，使用以下命令安装。
 
 ```sh
 brew install --cask yangsonhung/tap/bushlark
 ```
 
-Homebrew 会从 GitHub Releases 下载 Apple 芯片版 DMG，并按 Cask 中的 SHA-256 校验。当前可从源码构建安装包。 [构建安装包](#构建安装包)
+Cask 将从 GitHub Releases 下载 Apple 芯片版 DMG，并校验 SHA-256。当前版本请使用手动安装步骤。 [手动安装](#手动安装)
 
 ### 手动安装
 
-安装包发布后，从 GitHub Releases 下载 DMG 和同一版本的 `SHA256SUMS`。 [GitHub Releases](https://github.com/YangsonHung/bushlark/releases)
+从 GitHub Releases 下载 DMG 和同一版本的 `SHA256SUMS`。 [最新发布](https://github.com/YangsonHung/bushlark/releases/latest)
 
 | 平台 | 安装包 | 系统要求 |
 | --- | --- | --- |
@@ -109,6 +109,12 @@ Tauri 应用使用 React 和 CodeMirror 渲染界面，前端按 FSD 分层。Ru
 ## 贡献
 
 报告问题时，请附上 macOS 和 Git 版本以及复现步骤。提交修改前运行相关测试。 [提交问题](https://github.com/YangsonHung/bushlark/issues/new) [仓库协作说明](AGENTS.md)
+
+## 许可证
+
+Bushlark 自有源码采用 Apache License 2.0。第三方组件按各自的许可证分发。 [Apache License 2.0](LICENSE)
+
+macOS 安装包含第三方声明和适用 MPL 的 Rust 依赖的对应源码。两者均可在应用包的 `Contents/Resources/licenses/` 目录下找到。
 
 ## 致谢
 

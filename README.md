@@ -4,7 +4,7 @@
 
 <img src="src-tauri/icons/icon.png" alt="Bushlark app icon" width="88">
 
-Bushlark is a desktop Git client for macOS. Trace changes in the commit graph, compare files side by side, and stage the hunks you want.
+Bushlark is a desktop Git client for macOS. Trace changes in the commit graph, compare files side by side, and stage the hunks you want. [Download for macOS](https://github.com/YangsonHung/bushlark/releases/latest)
 
 ## Features
 
@@ -21,17 +21,17 @@ Bushlark uses system Git (`/usr/bin/git`). The macOS installer uses ad hoc signi
 
 ### Install on macOS with Homebrew
 
-Use this command once the remote DMG and Bushlark cask are published.
+Use this command once the Bushlark cask is published.
 
 ```sh
 brew install --cask yangsonhung/tap/bushlark
 ```
 
-Homebrew downloads the Apple silicon DMG from GitHub Releases and checks it against the SHA-256 in the cask. You can currently build an installer from source. [Build an installer](#build-an-installer)
+The cask will download the Apple silicon DMG from GitHub Releases and verify its SHA-256 checksum. For the current release, use the manual installation steps. [Manual installation](#manual-installation)
 
 ### Manual installation
 
-Once installers are published, download the DMG and the matching `SHA256SUMS` file from GitHub Releases. [GitHub Releases](https://github.com/YangsonHung/bushlark/releases)
+Download the DMG and the matching `SHA256SUMS` file from GitHub Releases. [Latest release](https://github.com/YangsonHung/bushlark/releases/latest)
 
 | Platform | Installer | System requirements |
 | --- | --- | --- |
@@ -109,6 +109,12 @@ Tauri hosts the React and CodeMirror UI. The frontend uses Feature-Sliced Design
 ## Contributing
 
 Include your macOS and Git versions and steps to reproduce when reporting an issue. Run the relevant tests before submitting a change. [Report an issue](https://github.com/YangsonHung/bushlark/issues/new) [Repository guidelines](AGENTS.md)
+
+## License
+
+Bushlark's original source code is available under the Apache License 2.0. Third-party components are distributed under their own licenses. [Apache License 2.0](LICENSE)
+
+The macOS package includes third-party notices and copies of the corresponding source for MPL-covered Rust dependencies. Find both in the app bundle's `Contents/Resources/licenses/` directory.
 
 ## Acknowledgments
 

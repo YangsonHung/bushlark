@@ -65,7 +65,7 @@ xattr -dr com.apple.quarantine "/Applications/Bushlark.app"
 
 ## 从源码开发
 
-准备 Apple Silicon Mac、Xcode、系统 Git、Node.js 24.22.3 和 pnpm 12.23.0。Rust 版本由 `rust-toolchain.toml` 指定。在仓库根目录安装依赖。
+准备 Apple Silicon Mac、Xcode、系统 Git、Rust、Node.js 24.22.3 和 pnpm 12.23.0。Bushlark 使用本机默认的 Rust 工具链。在仓库根目录安装依赖。
 
 ```sh
 pnpm install --frozen-lockfile

@@ -4,7 +4,7 @@
 
 ## 模块与数据模型
 
-Cargo 工作区通过 `rust-toolchain.toml` 和 `Cargo.lock` 固定工具链与依赖，并接入 `src-tauri/` 与 `crates/bushlark-core/`。Tauri 命令在后台任务运行阻塞调用，经构造参数把 `SystemGit` 注入核心用例。依赖组合通过发布版 `.app` 打包验证。 [工具链与依赖版本](../../architecture/ARCHITECTURE.md#工具链与依赖版本)
+Cargo 工作区包含 `src-tauri/` 和 `crates/bushlark-core/`，通过 `Cargo.lock` 锁定依赖版本。Tauri 命令在后台任务运行阻塞调用，经构造参数把 `SystemGit` 注入核心用例。依赖组合通过发布版 `.app` 打包验证。 [工具链与依赖版本](../../architecture/ARCHITECTURE.md#工具链与依赖版本)
 
 | 对象 | 职责 |
 | --- | --- |

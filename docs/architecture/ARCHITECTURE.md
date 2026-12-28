@@ -14,7 +14,7 @@ GPUI 提供 Rust 界面、GPU 绘制和 `uniform_list` 定高虚拟列表，能�
 
 | 技术 | 版本 | 用途 |
 | --- | --- | --- |
-| Rust 工具链 | `1.100.1` stable | 编译 Rust 核心和桌面应用。 [Rust 发布公告](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/) |
+| Rust 工具链 | 本机默认版本 | 编译 Rust 核心和桌面应用。 |
 | Tauri | `tauri`、`@tauri-apps/api`、`@tauri-apps/cli` 均为 `2.13.0`，`tauri-build` 为 `2.8.0` | 桌面壳、Rust 命令桥接和 `.app` 打包。 [Tauri 发布记录](https://github.com/tauri-apps/tauri/releases/tag/tauri-v2.13.0) |
 | Tauri Dialog | `tauri-plugin-dialog` 和 `@tauri-apps/plugin-dialog` 均为 `2.8.4` | 原生目录选择。macOS 构建关闭插件默认 GTK 功能，以解决 Cargo 的 GTK 依赖冲突。 |
 | React | `react` 和 `react-dom` 均为 `19.3.1` | 在 WKWebView 中渲染界面。 [React 包](https://registry.npmjs.org/react/19.3.1) |
@@ -32,7 +32,7 @@ GPUI 提供 Rust 界面、GPU 绘制和 `uniform_list` 定高虚拟列表，能�
 
 本机验收环境为 macOS `26.6.2`（`arm64`），`/usr/bin/git` 为 Apple Git `2.50.1`（Apple Git-155）。WKWebView 随系统提供，Tailwind CSS 4 要求 Safari 16.4 对应的 WebKit 或更新版本。 [Tailwind CSS 兼容性](https://tailwindcss.com/docs/compatibility)
 
-工程使用 `rust-toolchain.toml`、`.nvmrc` 和 `package.json` 指定 Rust、Node.js 和 pnpm 版本。
+`rust-toolchain.toml` 仅指定最小安装配置和 `rustfmt` 组件。`.nvmrc` 和 `package.json` 指定 Node.js 和 pnpm 版本。
 
 ## 模块与数据流
 

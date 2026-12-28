@@ -65,7 +65,7 @@ Use the Diff toolbar's display mode menu to move the current comparison between 
 
 ## Development
 
-Use an Apple silicon Mac with Xcode, system Git, Node.js 24.22.3, and pnpm 12.23.0. The Rust version is set in `rust-toolchain.toml`. Install dependencies from the repository root.
+Use an Apple silicon Mac with Xcode, system Git, Rust, Node.js 24.22.3, and pnpm 12.23.0. Bushlark uses your default Rust toolchain. Install dependencies from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile

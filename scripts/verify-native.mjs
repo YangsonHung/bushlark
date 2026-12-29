@@ -76,11 +76,22 @@ async function withWindow(repo, check, settings = env.BUSHLARK_TEST_HOME) {
     await ready(id);
     await command("click id:" + id + " " + options);
   };
+  async function switchProject(path) {
+    const title = basename(path) + " — Bushlark";
+    const { windows } = await until("windows", state => state.windows.some(win => win.title === title));
+    const project = windows.find(win => win.title === title);
+    await click("project-switcher");
+    await ready("project-window-" + project.id, basename(path));
+    await click("project-window-" + project.id);
+    await until("find id:projects-menu", state => state.count === 0);
+    await command("target " + project.id);
+    return project.id;
+  }
   try {
-    const { windows } = await command("windows");
-    assert.equal(windows.length, 1);
-    assert.equal(windows[0].visible, false);
-    await check({ command, click, ready, until, main: windows[0].id });
+    const count = Array.isArray(repo) ? Math.max(1, repo.length) : 1;
+    const { windows } = await until("windows", state => state.windows.length === count);
+    assert(windows.every(win => !win.visible));
+    await check({ command, click, ready, until, switchProject, main: windows[0].id });
   } finally {
     app.stdin.end();
     const [code] = await exit;
@@ -124,6 +135,354 @@ async function launcherRoundTrip() {
     assert.equal(opened.windows[0].title, basename(exact) + " — Bushlark");
   }, settings);
   console.log("PASS  keyboard navigation restores each window size and opens an exact path over prefix matches");
+}
+
+async function projectWindows() {
+  const first = init("workbench-one");
+  const recent = init("workbench-two");
+  const settings = join(root, "window-settings");
+  mkdirSync(settings);
+  const nested = join(first, "nested");
+  mkdirSync(nested);
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({
+    recent: [{ path: recent, branch: "main" }],
+  }));
+  await withWindow(first, async ({ command, click, ready, until, switchProject, main }) => {
+    await until("windows", state => state.windows[0].title.startsWith(basename(first)));
+    await click("project-switcher");
+    await command("key enter");
+    await ready("submit", "Choose Destination…");
+    await command("key escape");
+    await until("find id:submit", state => state.count === 0);
+    await command("key cmd-shift-w");
+    await ready("recent-0");
+    await command("key enter");
+    await ready("branch");
+    await click("project-switcher");
+    await command("key t");
+    await command("key w");
+    await ready("project-recent-0", basename(recent));
+    await command("key enter");
+    const { windows } = await until("windows", state => state.windows.length === 2);
+    assert(windows.every(win => !win.visible));
+    const second = await switchProject(recent);
+    assert.notEqual(second, main);
+    await command("key cmd-k");
+    await command("type keep this draft");
+    assert.equal(await switchProject(first), main);
+    await click("project-switcher");
+    await click("project-command-3");
+    const launcher = await until("windows", state => state.windows.some(win => win.title === "Bushlark"));
+    await command("target " + launcher.windows.find(win => win.title === "Bushlark").id);
+    await command('click label:"Search or paste a path"');
+    await command("type " + nested);
+    await command("key enter");
+    await until("find id:opening-project", state => state.count === 0);
+    assert.equal((await command("windows")).windows.length, 3);
+    await command("key cmd-w");
+    await until("windows", state => state.windows.length === 2);
+    await command("target " + main);
+    assert.equal(await switchProject(recent), second);
+    await click("project-switcher");
+    await command("move id:project-window-" + second);
+    await click("close-project-" + second);
+    await ready("submit", "Close Repository");
+    await command("key escape");
+    await until("find id:submit", state => state.count === 0);
+    await command("key cmd-shift-w");
+    await ready("submit", "Close Repository");
+    await click("submit");
+    const remaining = await until("windows", state => state.windows.length === 1);
+    assert.equal(remaining.windows[0].id, main);
+    assert.equal(remaining.windows[0].title, basename(first) + " — Bushlark");
+    await command("target " + main);
+    await click("project-switcher");
+    await command("move id:project-window-" + main);
+    await click("close-project-" + main);
+    await ready("recent-0");
+  }, settings);
+  console.log("PASS  project menu opens, filters, reuses and closes independent windows without losing drafts");
+}
+
+async function appearancePreview() {
+  const repo = init("appearance");
+  const settings = join(root, "appearance-settings");
+  mkdirSync(settings);
+  const file = join(settings, "settings.json");
+  writeFileSync(file, JSON.stringify({
+    preferences: { theme: "github-light", editor_theme: "legacy", wrap: true },
+  }));
+  const saved = () => JSON.parse(readFileSync(file, "utf8")).preferences;
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await ready("branch");
+    assert.equal(saved().theme, "light");
+    assert.equal(saved().editor_theme, undefined);
+    await click("settings");
+    await click("dark-theme");
+    await click("cancel-settings");
+    await until("find id:save-settings", state => !state.count);
+    await click("settings");
+    await click("save-settings");
+    await until("find id:save-settings", state => !state.count);
+    assert.equal(saved().theme, "light");
+    await click("settings");
+    await click("dark-theme");
+    await click("save-settings");
+    await until("find id:save-settings", state => !state.count);
+    assert.equal(saved().theme, "dark");
+    assert.equal(saved().wrap, true);
+  }, settings);
+  console.log("PASS  legacy light preference migrates and cancelling a theme preview keeps the saved appearance");
+}
+
+async function stagedCommitDuringPreview() {
+  const settings = join(root, "staging-settings");
+  mkdirSync(settings);
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ preferences: { staging: true } }));
+  const other = init("settings-owner");
+  const repo = init("staged-work");
+  for (const name of ["included", "private"]) writeFileSync(join(repo, name), "base\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "base");
+  writeFileSync(join(repo, "included"), "next\n");
+  git(repo, "add", "included");
+  writeFileSync(join(repo, "private"), "keep local\n");
+  await withWindow([repo, other], async ({ command, click, ready, until, switchProject }) => {
+    const source = await switchProject(repo);
+    await ready("staged-name-0");
+    const owner = await switchProject(other);
+    await click("settings");
+    await click("settings-page-3");
+    await click("staging");
+    await command("target " + source);
+    await switchProject(repo);
+    await command("key cmd-k");
+    await command("type staged only");
+    await click("commit");
+    await until("windows", () => git(repo, "log", "-1", "--format=%s").trim() === "staged only");
+    assert.equal(git(repo, "show", "HEAD:included"), "next\n");
+    assert.equal(git(repo, "show", "HEAD:private"), "base\n");
+    assert.equal(readFileSync(join(repo, "private"), "utf8"), "keep local\n");
+    await command("target " + owner);
+    await click("cancel-settings");
+  }, settings);
+  console.log("PASS  a pending preference in another window cannot change the source of a staged commit");
+}
+
+async function treeIndexSelection() {
+  const repo = init("tree-index");
+  const settings = join(root, "tree-index-settings");
+  mkdirSync(settings);
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({ preferences: { staging: true } }));
+  for (const name of ["a", "b", "c"]) writeFileSync(join(repo, name), "base\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "base");
+  writeFileSync(join(repo, "a"), "index\n");
+  git(repo, "add", "a");
+  writeFileSync(join(repo, "a"), "private\n");
+  writeFileSync(join(repo, "b"), "next\n");
+  writeFileSync(join(repo, "c"), "skip\n");
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await click("staged-name-0");
+    await click("work-name-1", "mods=cmd");
+    await command("key space");
+    await ready("staged-name-1");
+    assert.equal(git(repo, "show", ":a"), "index\n");
+    assert.equal(git(repo, "show", ":b"), "next\n");
+    await command("key space");
+    await command("wait 400");
+    assert.equal(git(repo, "diff", "--cached", "--name-only"), "a\nb\n");
+    await click("work-name-2");
+    await click("work-name-2", "mods=cmd");
+    await command("key cmd-alt-a");
+    await command("wait 400");
+    assert.equal(git(repo, "show", ":c"), "base\n");
+    await click("view-options");
+    await command('click label:"Use the staging area"');
+    await ready("include-0");
+    await click("view-options");
+    await command('click label:"Staging State"');
+    await until("find id:work-name-0", reply => !reply.count);
+    assert.equal((await command("find id:include-0")).count, 1);
+    await ready("staged-name-0");
+    assert.equal(readFileSync(join(repo, "a"), "utf8"), "private\n");
+  }, settings);
+  console.log("PASS  mixed layers, a vanished row and a cancelled selection never stage or unstage other edits");
+}
+
+async function treeFolderActions() {
+  const repo = init("tree-folders");
+  for (const dir of ["a", "b"]) mkdirSync(join(repo, dir));
+  const files = ["a/first", "b/one", "b/two"];
+  for (const path of files) writeFileSync(join(repo, path), "base\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "base");
+  for (const path of files) writeFileSync(join(repo, path), "changed\n");
+  writeFileSync(join(repo, "b/new"), "new\n");
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await click("work-name-0");
+    await click("work-name-1", "mods=shift");
+    await command("key cmd-alt-a");
+    await ready("staged-name-1");
+    assert.equal(git(repo, "diff", "--cached", "--name-only"), "a/first\nb/one\n");
+    await click("change-node-3", "right");
+    await command('click label:"Unstage"');
+    await ready("work-name-1");
+    assert.equal(git(repo, "diff", "--cached", "--name-only"), "a/first\n");
+    await click("all-Changes");
+    await click("include-folder-3");
+    await click("collapse-changes");
+    await until("find id:work-name-1", r => r.count === 0);
+    await click("expand-changes");
+    await ready("work-name-1");
+    await click("preview-diff");
+    await click("work-name-1");
+    await ready("move-diff");
+    await click("work-name-2");
+    await ready("close-tab-0");
+    assert.equal((await command("find id:close-tab-1")).count, 0);
+    await click("collapse-changes");
+    await click("locate-change");
+    await ready("work-name-2");
+    await click("preview-diff");
+    await command("key cmd-k");
+    await command("type selected folder");
+    await click("commit");
+    await until("windows", () => git(repo, "log", "-1", "--format=%s").trim() === "selected folder");
+    assert.equal(git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"), "b/one\nb/two\n");
+    assert.equal(git(repo, "show", ":a/first"), "changed\n");
+    assert.equal(readFileSync(join(repo, "b/new"), "utf8"), "new\n");
+  }, join(root, "tree-folder-settings"));
+  console.log("PASS  shift ranges stop at the file, directory checks survive preview and preserve unrelated staged files");
+}
+
+async function replacementAfterRemoval() {
+  const repo = init("replacement");
+  const settings = join(root, "replacement-settings");
+  mkdirSync(settings);
+  writeFileSync(join(repo, "old.txt"), "original\n");
+  git(repo, "add", "old.txt");
+  git(repo, "commit", "-qm", "base");
+  git(repo, "rm", "--cached", "old.txt");
+  writeFileSync(join(repo, "old.txt"), "replacement\n");
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({
+    preferences: { mix_untracked: true },
+    repositories: { [repo]: { lists: { Cleanup: ["old.txt"] } } },
+  }));
+  await withWindow(repo, async ({ until }) => {
+    await until("find role:checkbox", state => state.elements.some(el => el.label === "Cleanup") &&
+      state.elements.filter(el => el.label === "old.txt").length === 2);
+  }, settings);
+  console.log("PASS  a staged deletion in a changelist does not hide an untracked file with the same path");
+}
+
+async function settingsErrors() {
+  const first = init("settings-first");
+  const second = init("settings-second");
+  const settings = join(root, "damaged-settings");
+  mkdirSync(settings);
+  const file = join(settings, "settings.json");
+  writeFileSync(file, "{");
+  await withWindow([first, second], async ({ ready, switchProject }) => {
+    await switchProject(first);
+    await ready("branch");
+    await switchProject(second);
+    await ready("branch");
+  }, settings);
+  assert.equal(readFileSync(file, "utf8"), "{");
+  console.log("PASS  invalid settings leave both project windows usable and preserve the original file");
+}
+
+async function filteredRollback() {
+  const repo = init("filtered-rollback");
+  mkdirSync(join(repo, "src"));
+  const first = join(repo, "src/one.txt");
+  const second = join(repo, "src/two.txt");
+  writeFileSync(first, "base\n");
+  writeFileSync(second, "base\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "base");
+  writeFileSync(first, "stashed\n");
+  git(repo, "stash", "push", "-m", "review");
+  const stash = git(repo, "rev-parse", "refs/stash");
+  writeFileSync(first, "staged\n");
+  git(repo, "add", "src/one.txt");
+  const staged = git(repo, "write-tree");
+  writeFileSync(first, "working\n");
+  writeFileSync(second, "private\n");
+  const untracked = join(repo, "src/new.txt");
+  writeFileSync(untracked, "local\n");
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await click("stash-page");
+    await ready("stash-menu-0");
+    await click("commit-page");
+    await click("collapse-changes");
+    await click("find-file");
+    await command("type one.txt");
+    await ready("include-0", "src/one.txt");
+    await click("change-node-1");
+    await click("rollback-changes");
+    await ready("submit", "Discard");
+    await click("submit");
+    await until("windows", () => readFileSync(first, "utf8") === "staged\n");
+    assert.equal(git(repo, "write-tree"), staged);
+    assert.equal(readFileSync(second, "utf8"), "private\n");
+    assert.equal(readFileSync(untracked, "utf8"), "local\n");
+    assert.equal(git(repo, "stash", "list", "--format=%H"), stash);
+    await click("find-file");
+    await until("find id:include-1", state => state.count === 0);
+    await click("expand-changes");
+    await ready("include-1", "src/two.txt");
+  }, join(root, "filtered-settings"));
+  console.log("PASS  a filtered folder restores only matching unstaged changes and leaves the stash and index intact");
+}
+
+async function customAppearance() {
+  const repo = init("custom-colors");
+  const settings = join(root, "custom-settings");
+  const saved = () => JSON.parse(readFileSync(join(settings, "settings.json"), "utf8")).preferences;
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await ready("branch");
+    await click("settings");
+    async function edit(id, value) {
+      await click(id);
+      await command('click label:"Hex color"');
+      await command("key cmd-a");
+      await command("type " + value);
+    }
+    await edit("color-accent", "#BADHEX");
+    await until("find id:save-settings", state => state.elements.some(el => el.disabled));
+    await edit("color-accent", "#BC83ED");
+    await edit("color-added", "#65DCB2");
+    await click("light-theme");
+    await edit("color-accent", "#236C57");
+    await click("save-settings");
+    await until("find id:save-settings", state => !state.count);
+    assert.equal(saved().dark_colors.accent, 0xbc83ed);
+    assert.equal(saved().dark_colors.added, 0x65dcb2);
+    assert.equal(saved().light_colors.accent, 0x236c57);
+    await click("settings");
+    await click("reset-theme");
+    await click("cancel-settings");
+    await until("find id:save-settings", state => !state.count);
+    assert.equal(saved().light_colors.accent, 0x236c57);
+  }, settings);
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await ready("branch");
+    await click("settings");
+    const hex = () => command('find label:"Hex color"');
+    await ready("light-theme");
+    assert.equal((await hex()).elements[0].value, "#236C57");
+    await click("dark-theme");
+    assert.equal((await hex()).elements[0].value, "#BC83ED");
+    await click("reset-color");
+    await click("save-settings");
+    await until("find id:save-settings", state => !state.count);
+    assert.equal(saved().dark_colors.accent, null);
+    assert.equal(saved().dark_colors.added, 0x65dcb2);
+    assert.equal(saved().light_colors.accent, 0x236c57);
+  }, settings);
+  console.log("PASS  light and dark color overrides survive restart, validation, cancellation and single-color reset");
 }
 
 async function partialCommit() {
@@ -228,18 +587,16 @@ async function detachedDiscard() {
     git(repo, "commit", "-qm", "base");
     writeFileSync(join(repo, "same.txt"), basename(repo) + "\n");
   }
-  await withWindow([source, other], async ({ command, click, ready, until, main }) => {
-    await ready("repository-name-1");
-    await click("repository-name-0");
-    const first = (await command("windows")).windows[0].title.startsWith(basename(source));
-    if (!first) await click("repository-name-1");
+  await withWindow([source, other], async ({ command, click, ready, until, switchProject }) => {
+    const main = await switchProject(source);
     await click("work-name-0", "count=2");
     await click("move-diff");
-    const { windows } = await until("windows", reply => reply.windows.length === 2);
+    const { windows } = await until("windows", reply => reply.windows.length === 3);
     const child = windows.find(win => win.title === "same.txt — " + source);
     assert(child);
-    await click(first ? "repository-name-1" : "repository-name-0");
-    await until("windows", reply => reply.windows.some(win => win.id === main && win.title.startsWith(basename(other))));
+    await switchProject(other);
+    await click("project-switcher");
+    await ready("project-window-" + main);
     await command("target " + child.id);
     await click("discard-hunk");
     await command("target " + main);
@@ -263,6 +620,8 @@ async function followWorkingDiff() {
   git(repo, "commit", "-qm", "base");
   writeFileSync(first, "before\n");
   writeFileSync(second, "other\n");
+  git(repo, "add", "b.txt");
+  const staged = git(repo, "write-tree");
   await withWindow(repo, async ({ command, click, ready, until }) => {
     await click("work-name-0", "count=2");
     await ready("whole-file", "Stage File");
@@ -281,12 +640,13 @@ async function followWorkingDiff() {
       await command("key ctrl-shift-" + key);
       await until("windows", reply => reply.windows.length === 2 &&
         reply.windows.some(win => win.id === child.id && win.title === title + " — " + repo));
+      await ready("whole-file", title === "b.txt" ? "Unstage File" : "Stage File");
     }
     await click("move-diff");
     await until("windows", state => state.windows.length === 1);
   });
-  assert.equal(git(repo, "diff", "--cached"), "");
-  console.log("PASS  a clean diff follows new edits and reuses one window across files");
+  assert.equal(git(repo, "write-tree"), staged);
+  console.log("PASS  a clean diff follows new edits and reuses one window across staged and unstaged files");
 }
 
 async function conflictedBulkActions() {
@@ -531,21 +891,19 @@ async function switchDuringCommit() {
   git(repo, "commit", "-qm", "first");
   writeFileSync(file, "after\n");
   pauseHook(repo, "pre-commit");
-  await withWindow([other, repo], async ({ command, click, ready, until }) => {
-    await ready("repository-name-1");
-    await click("repository-name-0");
-    const first = (await command("windows")).windows[0].title.startsWith("busy");
-    if (!first) await click("repository-name-1");
+  await withWindow([other, repo], async ({ command, click, ready, until, switchProject }) => {
+    const source = await switchProject(repo);
     await ready("include-0");
     await command("key cmd-k");
     await command("type completed in background");
     await click("commit-push");
     await until("windows", () => existsSync(join(repo, ".git/started")));
-    await click(first ? "repository-name-1" : "repository-name-0");
+    await switchProject(other);
     writeFileSync(join(repo, ".git/continue"), "");
-    await until("windows", state => state.windows[0].title.startsWith("other") &&
-      git(repo, "log", "-1", "--format=%s").trim() === "completed in background");
+    await until("windows", () => git(repo, "log", "-1", "--format=%s").trim() === "completed in background");
     await command("wait 750");
+    assert.equal((await command("find id:submit")).count, 0);
+    await command("target " + source);
     assert.equal((await command("find id:submit")).count, 0);
     assert.equal(git(remote, "for-each-ref"), "");
     assert.equal(git(other, "for-each-ref"), "");
@@ -555,6 +913,15 @@ async function switchDuringCommit() {
 
 try {
   await launcherRoundTrip();
+  await projectWindows();
+  await appearancePreview();
+  await stagedCommitDuringPreview();
+  await treeIndexSelection();
+  await treeFolderActions();
+  await replacementAfterRemoval();
+  await settingsErrors();
+  await filteredRollback();
+  await customAppearance();
   await partialCommit();
   await followWorkingDiff();
   await conflictedBulkActions();

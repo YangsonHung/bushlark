@@ -54,7 +54,8 @@ pub use operations::{
     protected_branch,
 };
 pub use record::{
-    ChangeAction, ChangeSelection, CommitChecks, CommitOptions, CommitPlan, CommitSource, FilePart,
+    ChangeAction, ChangeSelection, CommitChecks, CommitOptions, CommitPlan, CommitSource,
+    DiscardPreview, FilePart,
 };
 pub use repository::{CloneOptions, clone_repository, clone_with_options, initialize_repository};
 pub use shelf::{ShelfEntry, ShelfPreview};

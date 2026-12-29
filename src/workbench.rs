@@ -1,0 +1,555 @@
+mod blame;
+mod changes;
+mod diff;
+mod file_tree;
+mod files;
+mod history;
+mod integration;
+mod layout;
+mod merge;
+mod operations;
+mod push;
+mod rebase;
+mod references;
+mod selection;
+mod tabs;
+mod tools;
+mod watch;
+
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use bushlark_core::{
+    CommandError, GitOperation, HistoryRef, RebaseState, RepositoryInfo, WorktreeSession,
+    WorktreeSnapshot, WorktreeSummary,
+};
+use gpui_kit::component::{
+    WindowExt,
+    input::{InputEvent, InputState, TextareaState},
+    notification::Notification,
+};
+use gpui_kit::*;
+
+use crate::settings::{Settings, appearance_prefs, language, save_settings};
+use crate::ui::head_label;
+use files::Files;
+use history::History;
+use selection::CommitSelection;
+use tabs::{Detached, Document};
+use watch::watch_repository;
+
+pub enum WorkbenchEvent {
+    Open(PathBuf),
+    Activate,
+    Updated,
+    HeadChanged,
+}
+
+impl EventEmitter<WorkbenchEvent> for Workbench {}
+
+struct RepositoryData {
+    status: WorktreeSnapshot,
+    references: Vec<HistoryRef>,
+    info: RepositoryInfo,
+    operation: Option<GitOperation>,
+}
+
+impl RepositoryData {
+    fn suggested_message(&self) -> &str {
+        self.operation
+            .as_ref()
+            .and_then(|op| op.message.as_deref())
+            .unwrap_or("")
+    }
+
+    fn load(session: &WorktreeSession) -> Result<Self, CommandError> {
+        Ok(Self {
+            status: session.read_status()?,
+            references: session.read_history_refs()?.refs,
+            info: session.read_repository_info()?,
+            operation: session.read_operation()?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Changes,
+    Files,
+    Branches,
+    Stashes,
+    Worktrees,
+    Shelves,
+    Remotes,
+}
+
+pub struct Workbench {
+    pub session: Arc<WorktreeSession>,
+    pub common_dir: PathBuf,
+    pub writes: Arc<Mutex<()>>,
+    pub name: String,
+    pub branch: String,
+    pub active: bool,
+    pub focus: FocusHandle,
+    data: RepositoryData,
+    panel: Panel,
+    sidebar: bool,
+    inspector: bool,
+    refreshing: bool,
+    refresh_pending: bool,
+    _watch: Task<()>,
+    busy: Option<String>,
+    saving_editor: Option<EntityId>,
+    epoch: u64,
+    snapshot_id: u64,
+    console: Vec<String>,
+    message: Entity<TextareaState>,
+    file_filter: Entity<InputState>,
+    checked: Entity<CommitSelection>,
+    shelves: Vec<bushlark_core::ShelfEntry>,
+    modules: Vec<bushlark_core::SubmoduleInfo>,
+    nested: Vec<PathBuf>,
+    shallow: bool,
+    deleted_tag: Option<HistoryRef>,
+    file_rewrite: Option<bushlark_core::FileRewrite>,
+    selected_file: Option<String>,
+    selected_staged: bool,
+    show_filter: bool,
+    change_tree: changes::ChangeTreeState,
+    changes_focus: FocusHandle,
+    changes_scroll: UniformListScrollHandle,
+    file_focus: FocusHandle,
+    collapsed: HashSet<String>,
+    branch_filter: Entity<InputState>,
+    files: Entity<Files>,
+    log: History,
+    tabs: Vec<Document>,
+    active_tab: Option<usize>,
+    detached: Option<Entity<Detached>>,
+    amend: bool,
+    signoff: bool,
+    checks: bushlark_core::CommitChecks,
+    author: Option<String>,
+}
+
+impl Workbench {
+    pub fn new(
+        session: WorktreeSession,
+        summary: WorktreeSummary,
+        common_dir: PathBuf,
+        writes: Arc<Mutex<()>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let name = session
+            .root()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let branch = head_label(&summary.head);
+        let status = WorktreeSnapshot {
+            worktree_id: summary.worktree_id,
+            head: summary.head,
+            files: vec![],
+            rebase: RebaseState::Idle,
+        };
+        let tr = language(cx);
+        let message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(5)
+                .placeholder(tr("Commit message", "提交说明"))
+        });
+        let file_filter = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&file_filter, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.filter_changed(cx);
+            }
+        })
+        .detach();
+        let branch_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("Search branches and tags", "搜索分支和标签"))
+        });
+        cx.subscribe(&branch_filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify()
+            }
+        })
+        .detach();
+        let log = History::new(window, cx);
+        let files = cx.new(|cx| Files::new(window, cx));
+        cx.subscribe_in(&files, window, Self::file_event).detach();
+        let root = session.root().to_owned();
+        let git_dir = common_dir.clone();
+        let watch = cx.spawn_in(window, async move |owner, cx| {
+            let watch = cx
+                .background_executor()
+                .spawn(async move { watch_repository(root, git_dir) })
+                .await;
+            let (_watcher, events) = match watch {
+                Ok(watch) => watch,
+                Err(error) => {
+                    let _ = owner.update_in(cx, |this, w, cx| {
+                        this.report(CommandError::new("watch", error.to_string()), w, cx)
+                    });
+                    return;
+                }
+            };
+            while let Ok(event) = events.recv().await {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(260))
+                    .await;
+                if owner
+                    .update_in(cx, |this, window, cx| {
+                        if let Err(error) = event {
+                            this.report(CommandError::new("watch", error.to_string()), window, cx);
+                        }
+                        if this.busy.is_some() || this.refreshing {
+                            this.refresh_pending = true;
+                        } else {
+                            this.refresh(false, window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let checked = cx.new(|_| CommitSelection::default());
+        cx.observe(&checked, |_, _, cx| cx.notify()).detach();
+        let mut chinese = appearance_prefs(cx).chinese;
+        cx.observe_global_in::<Settings>(window, move |this, w, cx| {
+            if chinese == appearance_prefs(cx).chinese {
+                return;
+            }
+            chinese = appearance_prefs(cx).chinese;
+            let tr = language(cx);
+            this.log.search.update(cx, |field, cx| {
+                field.set_placeholder(tr("Text or hash", "提交信息或哈希"), w, cx)
+            });
+            this.message.update(cx, |field, cx| {
+                field.set_placeholder(tr("Commit message", "提交说明"), w, cx)
+            });
+            this.branch_filter.update(cx, |field, cx| {
+                field.set_placeholder(tr("Search branches and tags", "搜索分支和标签"), w, cx)
+            });
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(
+            &log.search,
+            window,
+            |this, input, event: &InputEvent, w, cx| match event {
+                InputEvent::PressEnter { .. } => this.search_log(w, cx),
+                InputEvent::Change if input.read(cx).value().is_empty() => this.search_log(w, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        cx.on_release(|this, cx| {
+            if let Some(handle) = this.detached.take().and_then(|host| host.read(cx).handle) {
+                let _ = handle.update(cx, |_, w, _| w.remove_window());
+            }
+            let session = this.session.clone();
+            cx.background_executor()
+                .spawn(async move { session.close() })
+                .detach();
+        })
+        .detach();
+        Self {
+            session: Arc::new(session),
+            common_dir,
+            writes,
+            name,
+            branch,
+            active: false,
+            focus: cx.focus_handle(),
+            data: RepositoryData {
+                status,
+                references: vec![],
+                info: RepositoryInfo::default(),
+                operation: None,
+            },
+            panel: Panel::Changes,
+            sidebar: true,
+            inspector: true,
+            refreshing: false,
+            refresh_pending: false,
+            _watch: watch,
+            busy: None,
+            saving_editor: None,
+            epoch: 0,
+            snapshot_id: 0,
+            console: vec![format!("{}   {}", summary.git_version, summary.root_path)],
+            message,
+            file_filter,
+            checked,
+            deleted_tag: None,
+            file_rewrite: None,
+            selected_file: None,
+            shelves: vec![],
+            modules: vec![],
+            nested: vec![],
+            shallow: false,
+            selected_staged: false,
+            show_filter: false,
+            change_tree: changes::ChangeTreeState::default(),
+            changes_focus: cx.focus_handle(),
+            changes_scroll: UniformListScrollHandle::new(),
+            file_focus: cx.focus_handle(),
+            collapsed: HashSet::new(),
+            branch_filter,
+            files,
+            log,
+            tabs: vec![],
+            active_tab: None,
+            detached: None,
+            amend: false,
+            signoff: false,
+            checks: Default::default(),
+            author: None,
+        }
+    }
+
+    pub fn has_edits(&self, cx: &App) -> bool {
+        let draft = self.message.read(cx).value();
+        (!draft.trim().is_empty() && draft.as_str() != self.data.suggested_message())
+            || self.tabs.iter().any(|tab| tab.needs_confirmation(cx))
+    }
+
+    pub fn can_close(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.busy.is_some() {
+            let tr = language(cx);
+            window.push_notification(
+                Notification::warning(tr(
+                    "Wait for the Git operation to finish.",
+                    "请等待 Git 操作完成。",
+                )),
+                cx,
+            );
+            return false;
+        }
+        true
+    }
+
+    fn report(&mut self, error: CommandError, window: &mut Window, cx: &mut Context<Self>) {
+        self.console.push(format!(
+            "{}   {}",
+            chrono::Local::now().format("%H:%M:%S"),
+            error
+        ));
+        let message = if self.active {
+            error.message
+        } else {
+            format!("{}\n{}", self.session.root().display(), error.message)
+        };
+        window.push_notification(Notification::error(message), cx);
+        cx.notify();
+    }
+
+    fn query<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&WorktreeSession) -> Result<T, CommandError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let session = self.session.clone();
+        let epoch = self.epoch;
+        let task = cx
+            .background_executor()
+            .spawn(async move { work(&session) });
+        cx.spawn_in(window, async move |owner, cx| {
+            let result = task.await;
+            let _ = owner.update_in(cx, |this, window, cx| {
+                if epoch != this.epoch {
+                    return;
+                }
+                match result {
+                    Ok(value) => {
+                        done(this, value, window, cx);
+                        cx.notify();
+                    }
+                    Err(e) => this.report(e, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn write(
+        &mut self,
+        label: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&WorktreeSession) -> Result<(), CommandError> + Send + 'static,
+    ) {
+        self.write_then(label, window, cx, work, |_, _, _, _| {});
+    }
+
+    fn write_then<T: Send + 'static>(
+        &mut self,
+        label: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&WorktreeSession) -> Result<T, CommandError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        let label = label.into();
+        self.busy = Some(label.clone());
+        self.console.push(format!(
+            "{}   {label}",
+            chrono::Local::now().format("%H:%M:%S")
+        ));
+        self.epoch += 1;
+        self.refreshing = false;
+        cx.notify();
+        let session = self.session.clone();
+        let writes = self.writes.clone();
+        let task = cx.background_executor().spawn(async move {
+            let _write = writes
+                .lock()
+                .expect("shared repository write lock poisoned");
+            let result = work(&session);
+            (result, RepositoryData::load(&session))
+        });
+        cx.spawn_in(window, async move |owner, cx| {
+            let (outcome, fresh) = task.await;
+            let _ = owner.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                this.saving_editor = None;
+                this.epoch += 1;
+                match fresh {
+                    Ok(data) => this.accept(data, true, window, cx),
+                    Err(e) => {
+                        this.report(e, window, cx);
+                        this.refresh(true, window, cx);
+                    }
+                }
+                match outcome {
+                    Ok(value) => {
+                        this.console.push(format!(
+                            "{}   ✓ {label}",
+                            chrono::Local::now().format("%H:%M:%S")
+                        ));
+                        done(this, value, window, cx);
+                    }
+                    Err(e) => this.report(e, window, cx),
+                }
+                cx.emit(WorkbenchEvent::Updated);
+                if std::mem::take(&mut this.refresh_pending) {
+                    this.refresh(false, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() || self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        let epoch = self.epoch;
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { RepositoryData::load(&session) });
+        cx.spawn_in(window, async move |owner, cx| {
+            let outcome = task.await;
+            let _ = owner.update_in(cx, |this, window, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                this.refreshing = false;
+                match outcome {
+                    Ok(data) => this.accept(data, force, window, cx),
+                    Err(e) => this.report(e, window, cx),
+                }
+                if std::mem::take(&mut this.refresh_pending) {
+                    this.refresh(false, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn accept(
+        &mut self,
+        data: RepositoryData,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let head_changed = self.data.status.head != data.status.head;
+        if self.data.suggested_message() != data.suggested_message()
+            && self.message.read(cx).value().as_str() == self.data.suggested_message()
+        {
+            self.message.update(cx, |field, cx| {
+                field.set_value(data.suggested_message().to_owned(), window, cx);
+            });
+        }
+        let refs_changed = self.data.references != data.references;
+        let reload = force || head_changed || refs_changed || self.log.page.is_none();
+        self.branch = head_label(&data.status.head);
+        if head_changed {
+            self.amend = false;
+            self.log.selected = None;
+            cx.emit(WorkbenchEvent::HeadChanged);
+        }
+        if let Some(scope) = self.log.scope.as_ref()
+            && !scope.starts_with("revision:")
+            && !data.references.iter().any(|r| &r.id == scope)
+        {
+            self.log.scope = None;
+        }
+        self.log.badges.clear();
+        for reference in &data.references {
+            self.log
+                .badges
+                .entry(reference.oid.clone())
+                .or_default()
+                .push(reference.name.clone());
+        }
+        let root = self.session.root();
+        let settings = cx
+            .global_mut::<Settings>()
+            .repositories
+            .get_mut(root)
+            .unwrap();
+        if settings.reconcile_lists(&data.status.files) {
+            save_settings(window, cx);
+        }
+        self.checked.update(cx, |selection, cx| {
+            selection.update_files(
+                &self.data.status.files,
+                &data.status.files,
+                data.operation.is_some(),
+                &cx.global::<Settings>().repositories[root],
+            );
+            cx.notify();
+        });
+        if data.operation.as_ref().is_some_and(|op| op.conflicted) {
+            self.sidebar = true;
+            self.panel = Panel::Changes;
+        }
+        self.data = data;
+        self.snapshot_id += 1;
+        if reload {
+            self.load_log(false, window, cx);
+        }
+        self.update_panel(window, cx);
+        self.refresh_comparisons(window, cx);
+    }
+}

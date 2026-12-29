@@ -10,37 +10,44 @@ Bushlark 是原生 macOS Git 客户端。根包 `bushlark` 负责窗口、交互
 | [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.2.0 | 使用 `gpui-pre`、`component`、`assets`、`syntect`。组件包含输入、菜单、分栏、命令面板和差异查看器 |
 | [GPUI](https://github.com/zed-industries/gpui) 0.3.0 | Kit 锁定并重新导出官方 GPUI。macOS 后端用 AppKit 和 Metal，支持运行时着色器编译 |
 | `notify`、`async-channel` | 接收工作树和 Git 目录事件，合并连续通知 |
-| `chrono`、`serde_json` | 本地时区显示、偏好和内置主题资源 |
+| `chrono`、`serde_json` | 本地时区显示、偏好、文件图标和语法高亮样式 |
 | `similar`、`tempfile` | 将编辑器选区映射到已提交行，在原目录写入编辑结果，为历史拆分提供隔离索引 |
 | `icu_normalizer` | 比较本地和目标路径前执行 Unicode NFC 规范化，识别 macOS 同名路径 |
 | `/usr/bin/git` | 执行读写命令，保留 Git 对凭据、签名、钩子和操作恢复的支持 |
-| Node.js | 用标准库运行分层检查、原生回归驱动和发布打包脚本 |
+| Node.js | 用标准库运行原生回归、打包和许可清单脚本 |
 
 版本以 [Cargo.toml](../../Cargo.toml)、[核心清单](../../crates/bushlark-core/Cargo.toml) 和 [Cargo.lock](../../Cargo.lock) 为准。运行和构建应用无需前端开发服务、JavaScript 运行时或浏览器。Node.js 的版本记录在 [`.nvmrc`](../../.nvmrc)。
 
-## 前端分层
+## 原生界面模块
 
-原生界面沿用 FSD 的分层和业务切片。跨层使用 `crate::` 路径，切片以 `mod.rs` 暴露入口。下层通过 GPUI 事件通知装配层。[前端协作规则](../../src/AGENTS.md)
+窗口级交互由 `Workspace` 处理。每个工作树的状态、操作和视图归同一个 `Workbench` 管理。模块入口使用同名 Rust 文件，子模块放在同名目录里。例如，提交记录的状态在 [history.rs](../../src/workbench/history.rs)，查询和列表交互在 [history/log.rs](../../src/workbench/history/log.rs)。
 
-| 目录 | 职责 |
+| 入口 | 职责 |
 | --- | --- |
-| `src/app` | 初始化 Kit、图标、字体、主题、菜单和主窗口 |
-| `src/pages` | 启动页、目录选择、仓库标签和关闭确认 |
-| `src/widgets/workbench` | 组合工作台、管理各仓库请求、执行操作、处理子视图事件 |
-| `src/features/workbench` | 历史、分支对比、推送预览、逐行注释、文件树、变更分组、差异、索引编辑、冲突编辑和变基计划 |
-| `src/features/settings` | 预览外观、字体、语言和 Git 选项，应用或取消草稿 |
-| `src/entities` | 文件树、文件图标、按行选择和文件系统观察 |
-| `src/shared` | 通用控件、主题、偏好、快捷键与原生菜单项 |
-| `resources/` | 应用图标、字体、文件图标映射、主题和第三方许可 |
-
-`node scripts/check-fsd-boundaries.mjs` 检查原生目录和显式 `crate::` 导入。Rust 模块可见性控制私有实现的访问。
+| [src/main.rs](../../src/main.rs) | 解析启动参数，初始化 GPUI Kit、字体、主题、菜单和主窗口 |
+| [src/workspace.rs](../../src/workspace.rs) | 启动页、目录选择、工作树打开和关闭确认 |
+| [src/workspace/windows.rs](../../src/workspace/windows.rs) | 管理项目窗口、激活目标工作树、跨仓库获取和退出检查 |
+| [src/workspace/switcher.rs](../../src/workspace/switcher.rs) | 标题栏项目入口、已打开项目、最近项目和键盘筛选 |
+| [src/workbench.rs](../../src/workbench.rs) | 持有 Git 会话，调度后台请求，监听工作树变化，协调面板和编辑器 |
+| [src/workbench/changes.rs](../../src/workbench/changes.rs) | 变更分组、更改列表、暂存和提交。变更面板与差异编辑器共用[提交选择](../../src/workbench/selection.rs) |
+| [src/workbench/changes/groups.rs](../../src/workbench/changes/groups.rs) | 合并单一子目录链，为分组和目录记录后代文件范围，生成可见行序列 |
+| [src/workbench/changes/tree.rs](../../src/workbench/changes/tree.rs) | 虚拟列表、目录展开与折叠、键盘和鼠标选行、勾选与目标定位 |
+| [src/workbench/changes/toolbar.rs](../../src/workbench/changes/toolbar.rs) | 按暂存层和筛选结果确定操作范围，调度批量写入、预览和视图选项 |
+| [src/workbench/history.rs](../../src/workbench/history.rs) | 提交图、日志、分支对比、提交详情和按文件重写历史 |
+| [src/workbench/diff.rs](../../src/workbench/diff.rs) | 文本和图片差异、补丁选区、索引编辑 |
+| [src/workbench/tabs.rs](../../src/workbench/tabs.rs) | 工作树内的文档标签、独立窗口和编辑器事件 |
+| [src/settings.rs](../../src/settings.rs) | 偏好、最近仓库和更改列表的读写，以及[设置面板](../../src/settings/panel.rs) |
+| [src/shortcuts.rs](../../src/shortcuts.rs) | 键盘操作、快捷键绑定和原生菜单 |
+| [src/ui.rs](../../src/ui.rs) | 通用控件、表单、主题和图标 |
+| `resources/` | 应用图标、字体、文件图标映射和第三方许可 |
 
 ## 状态归属
 
 ```mermaid
 flowchart LR
     Window["GPUI 窗口"] --> Workspace["Workspace"]
-    Workspace --> Workbench["每棵工作树一个 Workbench"]
+    Workspace --> Projects["Projects 窗口列表"]
+    Projects --> Workbench["每棵工作树一个 Workbench"]
     Workbench --> Session["Arc&lt;WorktreeSession&gt;"]
     Workbench --> Views["历史、差异和编辑器实体"]
     Session --> Git["SystemGit"]
@@ -49,13 +56,15 @@ flowchart LR
     Notify --> Workbench
 ```
 
-`Workspace` 根据 Git 返回的工作树根目录复用已打开的仓库。每个 `Workbench` 拥有自己的历史范围、选中项、提交说明、待提交行、标签和写入状态。关联工作树保留独立索引和操作目录，共用同一 Git 公共目录的应用内写锁。
+每个项目窗口只显示一棵工作树。`Projects` 按 Git 返回的工作树根目录查找窗口，重复打开时激活原窗口。独立差异窗口不参与项目切换。[菜单](../../src/workspace/switcher.rs)使用窗口列表中的路径和分支信息。GPUI 根据渲染时访问的实体决定回调所在窗口，菜单直接读取其他窗口的 `Workbench` 会改变回调归属。每个 `Workbench` 拥有自己的历史范围、选中项、提交说明、待提交行、标签和写入状态。关联工作树保留独立索引和操作目录，共用同一 Git 公共目录的应用内写锁。
 
 同步 Git 工作在 GPUI 后台执行器中运行。主线程通过弱实体句柄接收结果。写入开始和结束时切换请求代次。历史首批查询和翻页串行，筛选变化时用最新参数重新开始。提交详情还要匹配历史 ID 与提交 ID。独立窗口和标签页使用同一差异实体。独立窗口发起写入前先激活来源工作树。编辑器保存期间停止接收编辑，写入或关闭操作用实体 ID 定位目标。
 
 Git 状态是界面显示的依据。目录变更和窗口重新激活都会触发刷新。写入出错也要重新读取状态，因为 Git 可能已进入冲突、更新引用或完成提交。显式提交后再推送时，只有发起仓库仍处于活动状态才打开推送预览。
 
 偏好、近期仓库、书签、更改列表和最近提交说明写入 `~/Library/Application Support/com.yangsonhung.bushlark/settings.json`。旧网页存储不自动导入。用户主动搁置的补丁位于当前工作树 Git 目录的 `bushlark-shelves/`。
+
+[主题模块](../../src/ui/theme.rs)为亮色和暗色分别定义一套配色，[外观面板](../../src/settings/panel/colors.rs)分别维护两种模式的主题色、背景色、文字色、新增色和删除色。每种颜色可单独覆盖和重置。根据背景亮度生成表面色、按钮前景和焦点色。编辑器还要计算新增或删除行与行内高亮叠加后的对比度。设置草稿只存在于内存。主题、字体和语言可以跨窗口预览，提交方式和其他行为选项在点击“应用”后生效。其他窗口更新最近仓库、快捷选项或更改列表时，保存操作只写入已确认的设置。
 
 ## Git 工作流
 

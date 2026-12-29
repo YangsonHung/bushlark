@@ -51,8 +51,7 @@ function assembleApp(path, version) {
   const licenseDirectory = join(projectRoot, "resources", "licenses");
   copyFileSync(join(projectRoot, "LICENSE"), join(licenses, "bushlark.txt"));
   for (const name of [
-    "interface-themes.txt", "vscode-icons.txt", "uiw-codemirror-themes.txt",
-    "inter.txt", "jetbrains-mono.txt", "mpl-2.0.txt",
+    "vscode-icons.txt", "inter.txt", "jetbrains-mono.txt", "mpl-2.0.txt",
   ]) {
     copyFileSync(join(licenseDirectory, name), join(licenses, name));
   }

@@ -40,7 +40,7 @@ Install Xcode, Rust and system Git. Run this command at the repository root. Car
 cargo run --locked --release
 ```
 
-To open one or more worktrees at launch, pass their paths.
+Pass worktree paths to open each in its own window. Opening another directory in the same worktree brings its existing window to the front.
 
 ```sh
 cargo run --locked --release -- /path/to/project /path/to/linked-worktree
@@ -48,10 +48,14 @@ cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 
 ## Work with changes
 
-1. Open, create or clone a repository in the launcher, or drop a directory onto the window. Switch repositories in the title bar.
+1. Open, create or clone a repository in the launcher, or drop a directory onto the window. Click the project name in the title bar to switch windows or reopen a recent repository. Type part of a path or branch to filter the list, or press `⌘F` in the menu to focus the filter. Use the arrow keys and Enter to select a project.
 2. Select a commit in the graph. Double-click a file on the right to compare it with its first parent. Clicking a branch filters history. Use the branch menu to check it out.
 3. Check the files to include in the **Commit** panel. Double-click a file and use the arrows to select a hunk, or drag across line numbers. Use the checkbox in the toolbar to limit that file's contribution. The staging buttons write to the Git index immediately.
 4. Enter a message and press `⌘Enter`. To commit the index instead, enable **Settings → Git → Use the staging area**.
+
+Click a file or folder to select it. Use `⌘` to add or remove rows and `⇧` to select a range. Selecting rows leaves the commit checkboxes unchanged. Use the checkbox next to a directory to include or exclude its files. In staging mode, press Space to stage or unstage the selected rows on the same side of the index.
+
+**View Options** controls directory grouping, staging groups and unversioned files. Turn on **Preview Diff** to browse changes in a single preview tab. Double-click a file to keep its diff open. **Select Opened File** reveals the active file and expands its parent directories. Use **Stash** to view Git stashes. The layers button opens the local shelf.
 
 In checkbox mode, a partially staged file defaults to its staged version. The active changelist collects new tracked edits. Once you make an explicit selection, a refresh will not add other files to it. For eligible text files, choose **Edit Index in Three Panes** in the diff menu. Saving the middle pane only changes the index.
 
@@ -95,6 +99,8 @@ A push preview uses local remote-tracking refs. Fetch first to refresh them. Whe
 | `⌘D` / `F7` / `⇧F7` | Show diff, next change, previous change |
 | `⌘,` | Change themes, fonts, language, diff or Git preferences |
 
+In **Settings → Appearance**, choose **Light** or **Dark**. Each mode stores its own accent, background, text, added and removed colors. Choose a swatch, enter `#RRGGBB`, or click the color next to the hex value to adjust hue, saturation and lightness. The app adjusts contrast for text and diff highlights. Use the small reset button to restore one color or **Reset theme** for all five colors in the current mode. Preview a theme across all windows, then click **Apply** to save or **Cancel** to restore the previous theme. The interface uses the macOS system font by default. Code uses JetBrains Mono.
+
 The native client stores preferences, recent worktrees and changelists in `~/Library/Application Support/com.yangsonhung.bushlark/settings.json`. It does not import preferences from the previous web view. Git supplies the repository's commits, refs, index and in-progress operations directly.
 
 ## Build an installer
@@ -110,7 +116,6 @@ Find the app in `target/macos/Bushlark.app` and the DMG, `SHA256SUMS` and local 
 ## Verification
 
 ```sh
-node scripts/check-fsd-boundaries.mjs
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --release --all-targets -- -D warnings
 cargo test --locked --workspace --release
@@ -126,4 +131,4 @@ The last command drives hidden native windows against isolated temporary Git rep
 
 Git interactions draw on [Rebased](https://github.com/DetachHead/rebased), [OpenIDEA](https://github.com/l0ng-ai/openidea) and [Winc](https://github.com/DEEIX-AI/Winc). Original Bushlark source is licensed under [Apache 2.0](LICENSE). The application bundle includes third-party notices and corresponding source for MPL-covered dependencies in `Contents/Resources/licenses/`.
 
-[Interface palettes](resources/licenses/interface-themes.txt) / [Diff palettes](resources/licenses/uiw-codemirror-themes.txt) / [File icons](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)
+[File icons](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)

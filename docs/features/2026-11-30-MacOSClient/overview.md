@@ -1,6 +1,6 @@
 # Bushlark macOS 客户端总览
 
-Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工作台。用户可以在同一窗口处理多个工作树，沿提交图浏览历史，选择改动，编辑索引，解决冲突并恢复暂停的 Git 操作。
+Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工作台。每棵工作树使用一个项目窗口。用户可以从标题栏切换窗口，沿提交图浏览历史，选择改动，编辑索引，解决冲突并恢复暂停的 Git 操作。
 
 [启动与安装](../../../README.zh-CN.md) / [技术架构](../../architecture/ARCHITECTURE.md) / [选型与参考版本](../../architecture/ANALYSIS.md) / [界面实施](frontend-implementation.md) / [Git 实施](backend-implementation.md)
 
@@ -12,7 +12,9 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 | --- | --- | --- |
 | [Rebased 1.1.24](https://github.com/DetachHead/rebased/blob/1.1.24/screenshot.png) 的日志工作台 | 左栏提交与分支，中央提交图与文件标签，右栏为提交文件和元信息。两侧可收起，分栏可拖动 | 关闭差异后能返回所选提交。切换历史范围不改写分支 |
 | [OpenIDEA 的提交与更改列表](https://github.com/l0ng-ai/openidea/blob/72676bb95c42daaee2fd0f343b2f083c97b03925/docs/zh/guide/vcs.mdx) | 提交面板按列表勾选，支持文件、区块和行。可移动文件、切换活动列表、修订提交、改作者、签名、检查新增行和预览推送 | 提交树只包含选择结果。其他改动仍留在索引或工作区，过期确认无法提交新内容 |
-| [Winc 的 Git 工具](https://github.com/DEEIX-AI/Winc/tree/8ce3ed18d5ada89cba43bef327c3dc7606c77f4f/crates/winc-app/src/app/git) | 在仓库标签间切换，选择勾选或暂存区模式。支持组合差异、分屏差异、图片对照、工作树比较和逐行注释 | 每个工作树独立保留选择、输入和标签。切换仓库时不接受其他工作树的推送确认 |
+| [OpenIDEA 的提交面板](https://github.com/l0ng-ai/openidea/blob/99fed337097be4a73edf4b25b7280c8b8c3fc14c/src/features/vcs/CommitView.tsx) | 在提交和贮藏之间切换。展开目录、选择文件、预览差异、定位文件、按范围暂存或还原 | 选择行和勾选分开处理，筛选后的操作只处理匹配文件，暂存区和工作区内容分别核对 |
+| [OpenIDEA 的项目菜单](https://github.com/l0ng-ai/openidea/blob/99fed337097be4a73edf4b25b7280c8b8c3fc14c/src/features/welcome/ProjectPopup.tsx) | 点击标题栏的项目名，筛选、切换窗口或重新打开最近工作树 | 重复打开同一工作树时只聚焦已有窗口，独立差异窗口不出现在项目列表 |
+| [Winc 的 Git 工具](https://github.com/DEEIX-AI/Winc/tree/8ce3ed18d5ada89cba43bef327c3dc7606c77f4f/crates/winc-app/src/app/git) | 在各仓库窗口选择勾选或暂存区模式。支持组合差异、分屏差异、图片对照、工作树比较和逐行注释 | 每个工作树独立保留选择、输入和标签。切换仓库时不接受其他工作树的推送确认 |
 | 历史与文件 | 搜索摘要和哈希，按作者、日期、路径、分支、书签、父提交筛选。查看文件历史、选中行历史、历史文件树、父提交与签名。在详情中正向或反向应用文件改动，提取新提交或从原提交移除改动 | 提交顺序和父节点以 Git 为准。根提交和合并提交分别使用空树和第一父提交对照 |
 | 分支、标签与远程 | 新建、签出、跟踪、重命名、收藏、删除分支，创建、恢复或推送标签，管理远程，按仓库获取，批量快进分支。拉取、推送或比较两侧独有提交 | 强推和远程删除绑定具体对象。预览不使用本地替换对象。推送与获取地址不同时，展示全部历史并禁用强推 |
 | 合并与历史改写 | 从提交菜单发起拣选、还原和重置。变基可另选基底、保留合并和空提交。三方编辑器支持逐块合并、编辑结果、选择符号链接目标或子模块提交 | 重开后识别 Git 保留的操作状态。继续、跳过与中止按当前操作类型提供 |
@@ -21,9 +23,9 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 
 ## 迁移顺序
 
-1. 在原版本上运行分层检查、Web 测试、生产构建和核心测试。原有 14 项前端测试和 16 项 Rust 核心测试通过。原版调用契约保存在 Git 历史 `8945770`。
+1. 在原版本上运行 Web 测试、生产构建和核心测试。原有 14 项前端测试和 16 项 Rust 核心测试通过。原版调用契约保存在 Git 历史 `8945770`。
 2. 先验证 GPUI Kit 能绘制窗口并接收输入，再迁入仓库会话、历史、差异和写操作。原有的 Git 状态解析、历史分页、图布局和区块定位继续由核心提供。
-3. 移除 Tauri 命令层、React 页面、Vite、Web 打包入口和已替换的测试。迁移字体、应用图标、主题和文件图标数据并保留许可。原生包直接启动 Cargo 生成的可执行文件。
+3. 移除 Tauri 命令层、React 页面、Vite、Web 打包入口和已替换的测试。迁移字体、应用图标和文件图标数据并保留许可。界面和编辑器统一使用自定义主题。原生包直接启动 Cargo 生成的可执行文件。
 4. 通过临时仓库、隐藏原生窗口和实际签名应用验证所列路径。跨账户和系统桌面验收单独记录。
 
 ## 验收记录
@@ -32,14 +34,13 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 
 | 命令 | 本机结果 |
 | --- | --- |
-| `node scripts/check-fsd-boundaries.mjs` | 42 个原生 Rust 模块的目录和跨层导入检查通过 |
 | `cargo fmt --all -- --check` | 工作区格式检查通过 |
 | `cargo clippy --locked --workspace --release --all-targets -- -D warnings` | 所有目标的静态检查通过，无警告 |
-| `cargo test --locked --workspace --release` | 1 项单元测试和 85 项集成测试通过，0 项失败或忽略 |
-| `node scripts/verify-native.mjs` | 14 项隐藏窗口场景通过，逐项核对 Git 与文件内容 |
+| `cargo test --locked --workspace --release` | 1 项单元测试和 87 项集成测试通过，0 项失败或忽略 |
+| `node scripts/verify-native.mjs` | 23 项隐藏窗口场景通过，核对目录勾选、跨层选择、筛选后还原、窗口切换、主题偏好和实际 Git 内容 |
 | `node scripts/package-macos.mjs` | arm64 应用、许可文件、签名、启动首帧、DMG 和校验和均通过检查 |
 
-构建后在 `target/macos/0.2.0/` 校验 `SHA256SUMS`，对本地 cask 运行 `ruby -c bushlark.rb`。通过 `hdiutil attach -nobrowse -readonly` 挂载 DMG，对镜像内的应用运行 `codesign --verify --deep --strict`，将二进制和资源目录与直接构建的应用逐项比对。镜像内 `Contents/MacOS/bushlark --check-startup` 完成隐藏首帧后退出，镜像已卸载。`otool -L` 的动态库清单包含 AppKit 和 Metal，未发现 WebKit。
+构建后在 `target/macos/0.3.0/` 校验 `SHA256SUMS`，对本地 cask 运行 `ruby -c bushlark.rb`。通过 `hdiutil attach -nobrowse -readonly` 挂载 DMG，对镜像内的应用运行 `codesign --verify --deep --strict`，将二进制和资源目录与直接构建的应用逐项比对。镜像内 `Contents/MacOS/bushlark --check-startup` 完成隐藏首帧后退出，镜像已卸载。`otool -L` 的动态库清单包含 AppKit 和 Metal，未发现 WebKit。
 
 ### 历史与长列表
 
@@ -53,6 +54,8 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 
 在含 1,400 个变更文件的工作区，使用 1020 × 659 视口和相同的优化构建设置交替运行五组。改造前每次挂载 1,400 个文件勾选框，启用虚拟列表后每次为 13 个。通过筛选打开最后一项，核对真实补丁，并用键盘跨视口移动选中项。另用一个修改 1,400 个文件的提交核对右栏目录排序和键盘定位。
 
+在 1100 × 680 的隐藏窗口中，用 `driver` 调试构建打开 1,400 个已跟踪文件均被修改的合成工作树。首屏观察到 17 个复选框。按 End 到达最后一个文件并打开差异，再全部折叠、按文件名筛选、退出筛选和定位当前文件。所选路径和差异一致。
+
 ### 写入保护复测
 
 - 清空临时仓库作者配置后，通过客户端填写姓名和邮箱并完成提交，核对提交作者。修改外部配置后，过时设置无法覆盖新值。
@@ -63,6 +66,7 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 - 已跟踪文件被含本地文件的目录替代时，整仓贮藏会检查 HEAD，保留索引时也检查暂存路径。分支分叉后，合并前同样先检查可能被覆盖的忽略文件。
 - 构造会覆盖被忽略文件的重置、拣选、还原和变基恢复。危险路径被拒绝，原操作仍可继续。复查覆盖外部变基的 `reset onto`、`merge -C`、`log.showRoot=false`，以及同名文件与目录相互替换。另用替换对象和 Unicode NFC、NFD 两种同名路径，验证移除提交内文件及撤销操作都能保留本地内容。
 - 以本地裸仓库核对推送内容。附注标签被换成指向相同提交的轻量标签后，旧远程删除请求失败。删除本地标签后恢复，原标签对象不变。另用 SSH 测试密钥确认签名提交能通过系统 Git 验签。
+- 一个窗口预览关闭暂存区模式，另一个窗口提交。只有已暂存的文件进入新提交，未暂存文件的工作区内容不变。另在一个窗口展开项目菜单，从另一项目的独立差异窗口还原区块，确认框只出现在来源项目。
 - 打开两个仓库与一棵关联工作树，获取时每个 Git 公共目录执行一次远程获取。批量快进只移动所选且可以快进的分支。另一个工作树的修改仍保留。
 - 处理符号链接和子模块冲突后继续合并。前者保留链接目标文件内容，后者只更新父仓库记录的提交。子模块指针补丁必须显式应用到索引。选择工作区会显示无法应用的原因。
 

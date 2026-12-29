@@ -35,6 +35,8 @@
 
 `prepare_commit` 绑定所选文件、原始 HEAD、当前 Git 操作、索引树和计划提交的树。按选择生成临时索引并执行启用的[提交检查](../../../crates/bushlark-core/src/record/checks.rs)。`commit_prepared` 在写入前重建并核对计划。对未选中的文件不执行整仓重置。部分提交结束后把需要同步的变更写回真实索引。若提交已生成但索引同步失败，返回 `commit_needs_review`。此时须先核对实际提交和暂存区，不自动重试提交或发起推送。
 
+批量暂存和取消暂存通过 `update_files` 先检查全部目标及路径冲突，再用 NUL 分隔的字面路径一次写入。批量还原只接受已跟踪文件的未暂存修改、删除或类型变化。`preview_discard` 记录工作树、目标文件和完整补丁。`discard_files` 在确认后重新检查每一份补丁和路径，再用一次 `git apply --reverse` 将确认过的差异从工作区移除。不会写入索引或删除未跟踪文件。
+
 [selection](../../../crates/bushlark-core/src/selection.rs) 将原始 Git 区块转换为只包含选定行的补丁。先检查补丁可应用，再执行暂存、取消暂存或还原工作区内容。三栏索引编辑核对两侧补丁和模式，以 `hash-object` 写入对象，通过 `update-index --index-info -z` 更新所选索引项。该操作不会保存工作区文件。
 
 ## 操作与恢复

@@ -48,10 +48,14 @@ cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 
 ## 用工作台处理变更
 
-1. 从启动页新建、克隆或打开仓库，也可以把仓库目录拖到窗口。顶栏切换已打开的仓库。
+1. 从启动页新建、克隆或打开仓库，也可以把仓库目录拖到窗口。每棵工作树使用独立窗口，打开同一工作树的子目录会切回已有窗口。点击顶栏项目名，在已打开的项目和最近项目中选择。直接输入路径或分支名筛选，也可以在菜单里按 `⌘F` 聚焦筛选框。用方向键选择，按 Enter 打开。
 2. 在中央提交图中选中一个提交，双击右侧文件查看与第一父提交的差异。单击分支名筛选历史，签出使用分支操作菜单。
 3. 在左侧**提交**面板勾选文件。双击文件打开差异，用上下箭头定位区块，或拖动行号选取行。用勾选按钮限定该文件本次提交的范围。暂存按钮会立即修改 Git 索引。
 4. 输入说明后按 `⌘Enter`。要先整理暂存区再提交，可在**设置 → 版本控制**启用**使用暂存区提交**。
+
+单击文件或目录可选中行。按住 `⌘` 增减选中项，按住 `⇧` 连选。选中行不会改变提交勾选。点击目录旁的复选框可以批量勾选或取消。使用暂存区时，按空格只处理与当前行同属暂存区或工作区的选中项。
+
+通过**视图选项**切换目录分组、暂存状态分组和未跟踪文件的显示方式。启用**预览差异**后，单击文件可复用预览标签，双击固定打开。**定位当前文件**会展开父目录并滚动到文件所在行。点击**贮藏**浏览 Git stash 记录，点击右侧的图层按钮打开本地搁置记录。
 
 勾选模式下，部分暂存的文件默认只提交已暂存的版本。新发现的已跟踪文件改动会进入活动列表。手动勾选后，刷新不会把新出现的文件自动加入本次提交。若需直接编辑索引，在适用的文本差异菜单里选择**三栏编辑暂存区**。中间一栏的保存操作只更新索引。
 
@@ -95,6 +99,8 @@ cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 | `⌘D` / `F7` / `⇧F7` | 显示差异、下一处、上一处 |
 | `⌘,` | 设置主题、字体、语言、差异与版本控制偏好 |
 
+在**设置 → 外观**中选择**亮色**或**暗色**。两种模式分别保存主题色、背景、文字、新增和删除五项颜色。选择色块后，可点击推荐色、输入 `#RRGGBB` 色值，或点击输入框左侧的色块调整色相、饱和度和亮度。应用会根据实际背景调整文字和差异高亮的对比度。输入框右侧的重置按钮只恢复当前颜色，**恢复默认配色**只重置当前模式。所有窗口同步预览，点击**应用**保存，点击**取消**恢复原主题。界面默认使用 macOS 系统字体，代码使用 JetBrains Mono。
+
 原生版在 `~/Library/Application Support/com.yangsonhung.bushlark/settings.json` 保存新偏好、最近仓库和更改列表。旧版网页存储中的偏好不会自动导入。仓库中的提交、分支、暂存区和 Git 操作进度直接从磁盘读取。
 
 ## 构建安装包
@@ -110,7 +116,6 @@ node scripts/package-macos.mjs
 ## 验证
 
 ```sh
-node scripts/check-fsd-boundaries.mjs
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --release --all-targets -- -D warnings
 cargo test --locked --workspace --release
@@ -126,4 +131,4 @@ node scripts/verify-native.mjs
 
 工作流参考 [Rebased](https://github.com/DetachHead/rebased)、[OpenIDEA](https://github.com/l0ng-ai/openidea) 和 [Winc](https://github.com/DEEIX-AI/Winc)。Bushlark 自有源码采用 [Apache 2.0](LICENSE)。第三方许可与适用 MPL 的依赖源码随应用放在 `Contents/Resources/licenses/`。
 
-[界面主题](resources/licenses/interface-themes.txt) / [差异配色](resources/licenses/uiw-codemirror-themes.txt) / [文件图标](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)
+[文件图标](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)

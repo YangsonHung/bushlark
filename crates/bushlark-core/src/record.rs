@@ -36,6 +36,13 @@ pub enum ChangeSelection {
 }
 
 #[derive(Clone, Debug)]
+pub struct DiscardPreview {
+    pub paths: Vec<String>,
+    worktree_id: String,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+#[derive(Clone, Debug)]
 pub struct FilePart {
     pub diff: Arc<FileDiff>,
     pub staged: bool,
@@ -117,6 +124,25 @@ fn selected_file<'a>(state: &'a WorktreeState, id: &str) -> Result<&'a FileEntry
         ));
     }
     Ok(file)
+}
+
+fn selected_files<'a>(
+    state: &'a WorktreeState,
+    ids: &[String],
+) -> Result<Vec<&'a FileEntry>, CommandError> {
+    if ids.is_empty() {
+        return Err(CommandError::new("invalid_request", "请选择文件。"));
+    }
+    let mut selected = HashSet::new();
+    let mut files = Vec::with_capacity(ids.len());
+    for id in ids {
+        let file = selected_file(state, id)?;
+        if !selected.insert(&file.path) {
+            return Err(stale());
+        }
+        files.push(file);
+    }
+    Ok(files)
 }
 
 fn file_paths(file: &FileEntry, status: char) -> impl Iterator<Item = &Path> {
@@ -237,19 +263,30 @@ impl WorktreeSession {
     }
 
     pub fn update_file(&self, action: ChangeAction, file_id: &str) -> Result<(), CommandError> {
+        self.update_files(action, &[file_id.to_owned()])
+    }
+
+    pub fn update_files(&self, action: ChangeAction, ids: &[String]) -> Result<(), CommandError> {
+        let args = match action {
+            ChangeAction::Stage => ["add", "-A"],
+            ChangeAction::Unstage => ["reset", "-q"],
+            ChangeAction::Discard => return Err(stale()),
+        };
         self.record_operation(|state| {
-            let file = selected_file(state, file_id)?;
-            let (args, status) = match action {
-                ChangeAction::Stage => (["add", "-A"], file.view.worktree_status),
-                ChangeAction::Unstage => (["reset", "-q"], file.view.index_status),
-                ChangeAction::Discard => return Err(stale()),
-            };
-            if status == '.' || (action == ChangeAction::Unstage && status == '?') {
-                return Err(stale());
-            }
-            check_path_conflicts(state, file, status, &[])?;
             let mut paths = Vec::new();
-            add_paths(&mut paths, file, status);
+            for file in selected_files(state, ids)? {
+                let status = if action == ChangeAction::Stage {
+                    file.view.worktree_status
+                } else {
+                    file.view.index_status
+                };
+                if status == '.' || (action == ChangeAction::Unstage && status == '?') {
+                    return Err(stale());
+                }
+                check_path_conflicts(state, file, status, ids)?;
+                add_paths(&mut paths, file, status);
+            }
+            self.ensure_open()?;
             self.record_paths(None, &args, &paths)
         })
     }
@@ -287,41 +324,98 @@ impl WorktreeSession {
         Ok(current)
     }
 
-    pub fn discard_file(&self, diff: &FileDiff) -> Result<(), CommandError> {
-        self.record_operation(|state| {
-            let file = selected_file(state, &diff.file_id)?;
-            if !matches!(file.view.worktree_status, 'M' | 'D' | 'T') {
+    fn discard_patch(&self, file: &FileEntry) -> Result<Vec<u8>, CommandError> {
+        if !matches!(file.view.worktree_status, 'M' | 'D' | 'T') {
+            return Err(CommandError::new(
+                "action_unavailable",
+                "只能还原已跟踪文件的未暂存改动。",
+            ));
+        }
+        let mut path = self.root.clone();
+        let mut parts = Path::new(&file.path).components().peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(io_failed(error)),
+            };
+            let blocked = if parts.peek().is_some() {
+                !metadata.is_dir()
+            } else {
+                metadata.is_dir()
+            };
+            if blocked {
                 return Err(CommandError::new(
                     "action_unavailable",
-                    "只能还原已跟踪文件的未暂存改动。",
+                    "文件与目录类型已变化，请先移走占用路径的内容。",
                 ));
             }
-            self.checked_patch(file, diff, false)?;
-            let mut path = self.root.clone();
-            let mut parts = Path::new(&file.path).components().peekable();
-            while let Some(part) = parts.next() {
-                path.push(part);
-                let metadata = match fs::symlink_metadata(&path) {
-                    Ok(metadata) => metadata,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                    Err(error) => return Err(io_failed(error)),
-                };
-                let blocked = if parts.peek().is_some() {
-                    !metadata.is_dir()
-                } else {
-                    metadata.is_dir()
-                };
-                if blocked {
-                    return Err(CommandError::new(
-                        "action_unavailable",
-                        "文件与目录类型已变化，请先移走占用路径的内容。",
-                    ));
-                }
+        }
+        let patch = read_patch(self.git.as_ref(), &self.root, file, false)?;
+        if patch.is_empty() {
+            return Err(stale());
+        }
+        Ok(patch)
+    }
+
+    pub fn preview_discard(&self, ids: &[String]) -> Result<DiscardPreview, CommandError> {
+        let _guard = self.diff.lock().expect("worktree operation lock poisoned");
+        self.ensure_open()?;
+        let state = self.read_state()?;
+        let mut paths = Vec::new();
+        let mut files = Vec::new();
+        for file in selected_files(&state, ids)? {
+            paths.push(file.view.path.clone());
+            files.push((file.view.id.clone(), self.discard_patch(file)?));
+        }
+        Ok(DiscardPreview {
+            paths,
+            worktree_id: self.id.clone(),
+            files,
+        })
+    }
+
+    pub fn discard_file(&self, diff: &FileDiff) -> Result<(), CommandError> {
+        self.discard_checked(
+            &diff.worktree_id,
+            [(diff.file_id.as_str(), diff.unstaged_text.as_bytes())],
+        )
+    }
+
+    pub fn discard_files(&self, preview: &DiscardPreview) -> Result<(), CommandError> {
+        let files = preview
+            .files
+            .iter()
+            .map(|(id, patch)| (id.as_str(), patch.as_slice()));
+        self.discard_checked(&preview.worktree_id, files)
+    }
+
+    fn discard_checked<'a>(
+        &self,
+        worktree_id: &str,
+        files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> Result<(), CommandError> {
+        self.record_operation(|state| {
+            if worktree_id != self.id {
+                return Err(stale());
             }
-            let mut paths = Vec::new();
-            add_paths(&mut paths, file, file.view.worktree_status);
+            let mut patch = Vec::new();
+            for (id, expected) in files {
+                let file = selected_file(state, id)?;
+                let current = self.discard_patch(file)?;
+                if current != expected {
+                    return Err(stale());
+                }
+                patch.extend_from_slice(&current);
+            }
             self.ensure_open()?;
-            self.record_paths(None, &["restore", "--worktree"], &paths)
+            self.record_git(
+                None,
+                &["apply", "--reverse", "--whitespace=nowarn"],
+                Some(&patch),
+            )?;
+            Ok(())
         })
     }
 

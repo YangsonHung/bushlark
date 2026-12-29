@@ -232,6 +232,87 @@ fn a_rejected_selected_commit_keeps_all_unselected_changes() {
 }
 
 #[test]
+fn batch_index_updates_validate_every_file_and_use_literal_paths() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("batch index", "main");
+    fs::create_dir(repo.join("src")).unwrap();
+    commit_file(&repo, "src/a[1]", "base\n", "base");
+    fs::write(repo.join("src/a[1]"), "edit\n").unwrap();
+    fs::write(repo.join("src/a1"), "unselected\n").unwrap();
+    fs::write(repo.join("src/*"), "new\n").unwrap();
+    fs::write(repo.join("other"), "staged\n").unwrap();
+    git(&repo, &["add", "other"]);
+    let (session, _) = open("batch", &repo);
+    let ids = [id(&session, "src/a[1]"), id(&session, "src/*")];
+    let index = git(&repo, &["write-tree"]);
+    fs::remove_file(repo.join("src/*")).unwrap();
+    assert_eq!(
+        session.update_files(Stage, &ids).unwrap_err().code,
+        "stale_selection"
+    );
+    assert_eq!(git(&repo, &["write-tree"]), index);
+
+    fs::write(repo.join("src/*"), "new\n").unwrap();
+    session.update_files(Stage, &ids).unwrap();
+    assert_eq!(git(&repo, &["show", ":src/a[1]"]), "edit\n");
+    assert_eq!(git(&repo, &["show", ":src/*"]), "new\n");
+    assert_eq!(git(&repo, &["ls-files", "src/a1"]), "");
+    let staged = git(&repo, &["write-tree"]);
+    assert!(session.update_files(Unstage, &ids).is_err());
+    assert_eq!(git(&repo, &["write-tree"]), staged);
+    let staged_ids = [id(&session, "src/a[1]"), id(&session, "src/*")];
+    session.update_files(Unstage, &staged_ids).unwrap();
+    assert_eq!(git(&repo, &["write-tree"]), index);
+    assert_eq!(fs::read_to_string(repo.join("src/a[1]")).unwrap(), "edit\n");
+    assert_eq!(fs::read_to_string(repo.join("src/*")).unwrap(), "new\n");
+}
+
+#[test]
+fn batch_discard_rechecks_every_patch_and_restores_only_from_the_index() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("batch discard", "main");
+    commit_file(&repo, "a[1]", "base\n", "base");
+    commit_file(&repo, "a1", "base\n", "neighbor");
+    commit_file(&repo, "b", "base\n", "second");
+    fs::write(repo.join("a[1]"), "staged\n").unwrap();
+    git(&repo, &["add", "a[1]"]);
+    let index = git(&repo, &["write-tree"]);
+    fs::write(repo.join("a[1]"), "working\n").unwrap();
+    fs::write(repo.join("a1"), "unselected\n").unwrap();
+    fs::write(repo.join("b"), "edit\n").unwrap();
+    fs::write(repo.join("new"), "untracked\n").unwrap();
+    let (session, _) = open("batch", &repo);
+    let ids = [id(&session, "a[1]"), id(&session, "b")];
+    assert!(
+        session
+            .preview_discard(&[ids[0].clone(), id(&session, "new")])
+            .is_err()
+    );
+    let preview = session.preview_discard(&ids).unwrap();
+    assert_eq!(preview.paths, ["a[1]", "b"]);
+    fs::write(repo.join("b"), "later\n").unwrap();
+    assert_eq!(
+        session.discard_files(&preview).unwrap_err().code,
+        "stale_selection"
+    );
+    assert_eq!(fs::read_to_string(repo.join("a[1]")).unwrap(), "working\n");
+    assert_eq!(fs::read_to_string(repo.join("b")).unwrap(), "later\n");
+
+    fs::remove_file(repo.join("b")).unwrap();
+    let deleted = session.preview_discard(&ids).unwrap();
+    fs::create_dir(repo.join("b")).unwrap();
+    assert!(session.discard_files(&deleted).is_err());
+    assert_eq!(fs::read_to_string(repo.join("a[1]")).unwrap(), "working\n");
+    fs::remove_dir(repo.join("b")).unwrap();
+    session.discard_files(&deleted).unwrap();
+    assert_eq!(git(&repo, &["write-tree"]), index);
+    assert_eq!(fs::read_to_string(repo.join("a[1]")).unwrap(), "staged\n");
+    assert_eq!(fs::read_to_string(repo.join("a1")).unwrap(), "unselected\n");
+    assert_eq!(fs::read_to_string(repo.join("b")).unwrap(), "base\n");
+    assert_eq!(fs::read_to_string(repo.join("new")).unwrap(), "untracked\n");
+}
+
+#[test]
 fn selecting_a_hunk_survives_opening_another_file_and_checks_stale_discards() {
     let fixture = Fixture::new();
     let repo = fixture.repo("hunk", "main");

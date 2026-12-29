@@ -1,0 +1,6 @@
+SeaHash 4.1.0
+https://gitlab.redox-os.org/redox-os/seahash
+
+The published Cargo.toml declares MIT and credits ticki and Tom Almeida.
+The published crate contains no separate license file. The accompanying
+MIT terms are reproduced from the standard license text.

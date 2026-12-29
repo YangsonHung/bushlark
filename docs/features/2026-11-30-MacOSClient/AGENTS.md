@@ -1,10 +1,10 @@
 # macOS 客户端文档
 
-本目录记录 macOS 客户端的工作树管理、提交图、区块暂存和 rebase 恢复。
+本目录记录 Bushlark 的原生桌面交互、Git 工作树操作和 macOS 验收。
 
-- 核对功能范围、Tauri 契约或端到端验收场景时，查阅总览。 [总览](overview.md)
-- 实现桌面交互、视图状态和请求处理。 [前端实施](frontend-implementation.md)
-- 实现 Rust 与系统 Git 的交互，并运行临时仓库用例。 [后端实施](backend-implementation.md)
-- 查阅共用模块边界和依赖版本。 [技术架构](../../architecture/ARCHITECTURE.md)
+- [总览与验收](overview.md)包含参考工作流、范围、实测结果和待验收条件。
+- [前端实施](frontend-implementation.md)说明 GPUI 实体、界面行为、偏好和隐藏窗口验证。
+- [后端实施](backend-implementation.md)说明系统 Git 操作、数据保护和临时仓库用例。
+- [技术架构](../../architecture/ARCHITECTURE.md)记录共用模块边界与工具链。
 
-功能范围、Tauri 契约或验收条件变动时，更新总览与受影响的实施文档。实施和验收的实际命令与结果记在对应文档，项目级架构变化同步到技术架构。
+功能范围、交互或验收条件变化时，更新总览与受影响的实施文档。在对应文档中记录实际环境、命令和结果。项目级依赖与边界变化同步到技术架构。

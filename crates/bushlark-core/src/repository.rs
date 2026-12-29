@@ -28,10 +28,25 @@ pub fn initialize_repository(git: &dyn GitRunner, destination: &Path) -> Result<
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CloneOptions {
+    pub depth: Option<u32>,
+    pub recursive: bool,
+}
+
 pub fn clone_repository(
     git: &dyn GitRunner,
     url: &str,
     destination: &Path,
+) -> Result<(), CommandError> {
+    clone_with_options(git, url, destination, CloneOptions::default())
+}
+
+pub fn clone_with_options(
+    git: &dyn GitRunner,
+    url: &str,
+    destination: &Path,
+    options: CloneOptions,
 ) -> Result<(), CommandError> {
     let url = url.trim();
     if url.is_empty() || url.contains('\0') {
@@ -40,16 +55,25 @@ pub fn clone_repository(
             "请输入有效的仓库地址。",
         ));
     }
+    if options.depth == Some(0) {
+        return Err(CommandError::new("invalid_request", "克隆深度必须大于零。"));
+    }
     validate_destination(destination)?;
+    let recurse = if options.recursive {
+        "--recurse-submodules"
+    } else {
+        "--no-recurse-submodules"
+    };
+    let mut args = vec![OsStr::new("clone"), OsStr::new(recurse)];
+    let depth;
+    if let Some(count) = options.depth {
+        depth = format!("--depth={count}");
+        args.extend([OsStr::new("--no-local"), OsStr::new(&depth)]);
+    }
+    args.extend([OsStr::new("--"), OsStr::new(url), destination.as_os_str()]);
     let output = git.run(GitRequest {
         root: None,
-        args: &[
-            OsStr::new("clone"),
-            OsStr::new("--no-recurse-submodules"),
-            OsStr::new("--"),
-            OsStr::new(url),
-            destination.as_os_str(),
-        ],
+        args: &args,
         input: None,
         editor: None,
     })?;

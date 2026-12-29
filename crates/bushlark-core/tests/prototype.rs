@@ -232,10 +232,7 @@ fn history_stream_pins_head_and_preserves_connections_at_real_page_boundaries() 
     let repo = fixture.repo("history", "main");
     import_merge_history(&repo);
 
-    let reference = git(
-        &repo,
-        &["rev-list", "--topo-order", "--max-count=1000", "HEAD", "--"],
-    );
+    let reference = git(&repo, &["rev-list", "--topo-order", "HEAD", "--"]);
     let expected = reference.lines().collect::<Vec<_>>();
     let (session, _) = open("history", &repo);
     let first = session.read_history_page(None, None).unwrap();
@@ -257,7 +254,7 @@ fn history_stream_pins_head_and_preserves_connections_at_real_page_boundaries() 
             break;
         }
     }
-    assert_eq!(rows.len(), 1_000);
+    assert!(rows.len() > 1_000);
     assert_eq!(
         rows.iter().map(|row| row.oid.as_str()).collect::<Vec<_>>(),
         expected
@@ -510,6 +507,7 @@ fn filters_commit_log_without_rewriting_the_selected_commit_base() {
         since: Some(1003),
         until: Some(1205),
         path: Some(tracked.into()),
+        ..HistoryFilters::default()
     };
     let expected = git(
         &repo,
@@ -1217,3 +1215,21 @@ fn assert_rebase_ended(topic: &Path, state: RebaseState) {
     assert!(!Path::new(state_path.trim()).exists());
     assert!(git(topic, &["status", "--porcelain=v2"]).is_empty());
 }
+
+#[path = "operations/record.rs"]
+mod record;
+
+#[path = "operations/repository.rs"]
+mod repository_operations;
+
+#[path = "operations/integration.rs"]
+mod integration;
+
+#[path = "operations/inspection.rs"]
+mod inspection;
+
+#[path = "operations/shelf.rs"]
+mod shelf;
+
+#[path = "operations/discovery.rs"]
+mod discovery;

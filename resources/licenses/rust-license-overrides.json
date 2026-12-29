@@ -1,0 +1,155 @@
+{
+  "accesskit@0.24.1": [
+    "rust-accesskit.txt"
+  ],
+  "accesskit@0.25.2": [
+    "rust-accesskit.txt"
+  ],
+  "accesskit_consumer@0.38.0": [
+    "rust-accesskit.txt"
+  ],
+  "accesskit_consumer@0.39.3": [
+    "rust-accesskit.txt"
+  ],
+  "accesskit_macos@0.26.3": [
+    "rust-accesskit.txt"
+  ],
+  "accesskit_macos@0.27.3": [
+    "rust-accesskit.txt"
+  ],
+  "block2@0.5.1": [
+    "rust-objc2-legacy.txt"
+  ],
+  "block2@0.6.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "dispatch2@0.3.1": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "gpui-kit@1.2.0": [
+    "rust-gpui-kit.txt"
+  ],
+  "gpui-kit-assets@1.2.0": [
+    "rust-gpui-kit.txt"
+  ],
+  "lyon_geom@1.0.20": [
+    "rust-lyon.txt"
+  ],
+  "lyon_path@1.0.19": [
+    "rust-lyon.txt"
+  ],
+  "objc-sys@0.3.5": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2@0.5.3": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2@0.6.5": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-app-kit@0.2.2": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2-app-kit@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-cloud-kit@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-data@0.2.2": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2-core-data@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-foundation@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-graphics@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-image@0.2.2": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2-core-image@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-services@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-text@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-core-video@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-encode@4.1.0": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-foundation@0.2.2": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2-foundation@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-io-surface@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-metal@0.2.2": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2-metal@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-quartz-core@0.2.2": [
+    "rust-objc2-legacy.txt"
+  ],
+  "objc2-quartz-core@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-security@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-uniform-type-identifiers@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "objc2-user-notifications@0.3.2": [
+    "rust-objc2.md",
+    "rust-mit.txt"
+  ],
+  "pathfinder_simd@0.5.7": [
+    "rust-pathfinder-simd.txt"
+  ],
+  "profiling@1.0.18": [
+    "rust-profiling.txt"
+  ],
+  "rust-i18n-support@4.2.4": [
+    "rust-i18n.txt"
+  ],
+  "seahash@4.1.0": [
+    "rust-seahash.txt",
+    "rust-mit.txt"
+  ],
+  "taffy@0.16.1": [
+    "rust-taffy.txt"
+  ]
+}

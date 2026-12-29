@@ -9,6 +9,12 @@ use serde::Serialize;
 
 const GIT: &str = "/usr/bin/git";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObjectView {
+    Repository,
+    Original,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -59,6 +65,39 @@ pub struct GitRequest<'a> {
 
 pub trait GitRunner: Send + Sync {
     fn run(&self, request: GitRequest<'_>) -> Result<Output, CommandError>;
+    fn run_with_sequence_editor(
+        &self,
+        _request: GitRequest<'_>,
+        _editor: &OsStr,
+    ) -> Result<Output, CommandError> {
+        Err(CommandError::new(
+            "action_unavailable",
+            "此 Git 执行器不支持交互式变基。",
+        ))
+    }
+
+    fn run_with_index(
+        &self,
+        _request: GitRequest<'_>,
+        _index: &Path,
+    ) -> Result<Output, CommandError> {
+        Err(CommandError::new(
+            "action_unavailable",
+            "当前 Git 执行器不支持临时索引。",
+        ))
+    }
+    fn run_with_author(
+        &self,
+        _request: GitRequest<'_>,
+        _name: &str,
+        _email: &str,
+        _date: &str,
+    ) -> Result<Output, CommandError> {
+        Err(CommandError::new(
+            "action_unavailable",
+            "当前 Git 执行器不支持保留原提交作者。",
+        ))
+    }
     fn start_history(&self, request: GitRequest<'_>) -> Result<HistoryProcess, CommandError>;
 }
 
@@ -90,7 +129,17 @@ impl SystemGit {
         if let Some(editor) = request.editor {
             command.env("GIT_EDITOR", editor);
         }
-        if request.args.first() == Some(&OsStr::new("clone")) {
+        let verb = request.args.first().and_then(|s| s.to_str());
+        if verb == Some("status") {
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        if matches!(verb, Some("clone" | "submodule")) {
+            command.args(["-c", "core.hooksPath=/dev/null"]);
+        }
+        if matches!(
+            verb,
+            Some("clone" | "fetch" | "pull" | "push" | "submodule")
+        ) {
             command
                 .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
                 .env("GIT_TERMINAL_PROMPT", "0")
@@ -99,12 +148,9 @@ impl SystemGit {
         command.args(request.args);
         command
     }
-}
 
-impl GitRunner for SystemGit {
-    fn run(&self, request: GitRequest<'_>) -> Result<Output, CommandError> {
-        let mut command = Self::command(&request);
-        let Some(input) = request.input else {
+    fn execute(mut command: Command, input: Option<&[u8]>) -> Result<Output, CommandError> {
+        let Some(input) = input else {
             return command.output().map_err(spawn_failed);
         };
 
@@ -126,6 +172,47 @@ impl GitRunner for SystemGit {
             }
             Ok(output)
         })
+    }
+}
+
+impl GitRunner for SystemGit {
+    fn run(&self, request: GitRequest<'_>) -> Result<Output, CommandError> {
+        Self::execute(Self::command(&request), request.input)
+    }
+
+    fn run_with_sequence_editor(
+        &self,
+        request: GitRequest<'_>,
+        editor: &OsStr,
+    ) -> Result<Output, CommandError> {
+        let mut command = Self::command(&request);
+        command.env("GIT_SEQUENCE_EDITOR", editor);
+        Self::execute(command, request.input)
+    }
+
+    fn run_with_index(
+        &self,
+        request: GitRequest<'_>,
+        index: &Path,
+    ) -> Result<Output, CommandError> {
+        let mut command = Self::command(&request);
+        command.env("GIT_INDEX_FILE", index);
+        Self::execute(command, request.input)
+    }
+
+    fn run_with_author(
+        &self,
+        request: GitRequest<'_>,
+        name: &str,
+        email: &str,
+        date: &str,
+    ) -> Result<Output, CommandError> {
+        let mut command = Self::command(&request);
+        command
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_AUTHOR_DATE", date);
+        Self::execute(command, request.input)
     }
 
     fn start_history(&self, request: GitRequest<'_>) -> Result<HistoryProcess, CommandError> {

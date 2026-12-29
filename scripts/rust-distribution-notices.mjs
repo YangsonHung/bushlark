@@ -114,14 +114,12 @@ function writeMplArchive(crate, crateDirectory, name, checksums, download, desti
   if (actual !== checksum) throw new Error("MPL source checksum differs from Cargo.lock: " + name);
 }
 
-export function writeRustDistributionNotices(projectRoot, stagingPath) {
-  const licenseDirectory = join(projectRoot, "src-tauri", "licenses");
+export function writeRustDistributionNotices(projectRoot, licenseDirectory, stagingPath) {
   const overrides = JSON.parse(readFileSync(join(licenseDirectory, "rust-license-overrides.json"), "utf8"));
   const crates = runtimeCrates(projectRoot);
   const checksums = lockedChecksums(projectRoot);
   const noticesName = "rust-notices.md";
   const archiveDirectory = "mpl-source";
-  const resources = [noticesName];
   const notice = [
     "# Rust dependency notices",
     "",
@@ -153,14 +151,24 @@ export function writeRustDistributionNotices(projectRoot, stagingPath) {
     if (crate.license?.includes("MPL-2.0")) {
       const archive = archiveDirectory + "/" + name + ".tar.gz";
       writeMplArchive(crate, crateDirectory, name, checksums, download, join(stagingPath, archive));
-      resources.push(archive);
       notice.push("Corresponding source: [`" + archive + "`](" + archive + ")", "");
     }
 
     const files = licenseFiles(crate, crateDirectory, licenseDirectory, overrides);
+    if (overrides[crate.name + "@" + crate.version] || files.size === 0) {
+      const authors = crate.authors.map((author) => author.replace(/ <[^<>]*>$/, ""));
+      if (authors.length) notice.push("Authors in Cargo.toml: " + authors.join(", "), "");
+      const vcs = join(crateDirectory, ".cargo_vcs_info.json");
+      if (existsSync(vcs)) {
+        const revision = JSON.parse(readFileSync(vcs, "utf8")).git?.sha1;
+        if (revision) notice.push("Upstream revision: `" + revision + "`", "");
+      }
+    }
     if (files.size === 0) {
-      console.warn("Rust license text unavailable for " + name + ". Source: " + source);
-      notice.push("License text unavailable in this bundle. See the source above.", "");
+      if (!["MIT/Apache-2.0", "MIT OR Apache-2.0"].includes(crate.license)) {
+        throw new Error("Missing license text for " + name + ". Source: " + source);
+      }
+      notice.push("Distributed under the [Apache License 2.0](bushlark.txt).", "");
     }
 
     for (const [path, filename] of files) {
@@ -173,5 +181,4 @@ export function writeRustDistributionNotices(projectRoot, stagingPath) {
   }
 
   writeFileSync(join(stagingPath, noticesName), notice.join("\n"));
-  return resources;
 }

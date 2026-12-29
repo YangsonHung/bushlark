@@ -1,10 +1,19 @@
 mod commit;
 mod diff;
+mod discovery;
 mod documents;
 mod git;
 mod history;
+mod identity;
+mod inspect;
+mod integration;
+mod operations;
+mod record;
 mod repository;
+mod selection;
+mod shelf;
 mod status;
+mod stored;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -22,14 +31,35 @@ use status::{FileEntry, WorktreeState, open_root, read_head};
 
 pub use commit::{CommitDetails, CommitDiff, CommitFile};
 pub use diff::{DiffHunk, DiffSelection, FileDiff, StageHunkOutcome, StageHunkResult};
+pub use discovery::SubmoduleInfo;
 pub use documents::DiffDocuments;
 pub use git::{CommandError, GitRequest, GitRunner, HistoryProcess, SystemGit};
 pub use history::{
-    GraphSegment, HistoryFilters, HistoryPage, HistoryRef, HistoryRefKind, HistoryRefs, HistoryRow,
-    RowEdge,
+    BranchHistory, GraphSegment, HistoryFilters, HistoryPage, HistoryRef, HistoryRefKind,
+    HistoryRefs, HistoryRow, RowEdge,
 };
-pub use repository::{clone_repository, initialize_repository};
+pub use identity::GitIdentity;
+pub use inspect::{
+    Annotation, AnnotationRow, CommitIdentity, CompareTarget, FileRevision, SignatureVerification,
+    Whitespace, WorkingCopy, align_annotations,
+};
+pub use integration::{
+    ConflictChoice, ConflictFile, ConflictKind, FileRewrite, FileRewriteAction, FileRewritePlan,
+    GitOperation, IntegrationAction, MergeMode, OperationKind, OperationStep, RebaseEntry,
+    RebaseOptions, RebasePlan, ResetMode, ResetPlan, TodoAction,
+};
+pub use operations::{
+    BranchUpdate, PullMode, PushCommit, PushPreview, RemoteInfo, RemoteRefAction, RemoteRefPlan,
+    RepositoryInfo, RepositoryOperation, StashEntry, TrackedBranch, UpstreamInfo, WorktreeInfo,
+    protected_branch,
+};
+pub use record::{
+    ChangeAction, ChangeSelection, CommitChecks, CommitOptions, CommitPlan, CommitSource, FilePart,
+};
+pub use repository::{CloneOptions, clone_repository, clone_with_options, initialize_repository};
+pub use shelf::{ShelfEntry, ShelfPreview};
 pub use status::{ChangedFile, HeadState, RebaseState, WorktreeSnapshot, WorktreeSummary};
+pub use stored::{StoredChanges, StoredSource};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,7 +174,11 @@ impl WorktreeSession {
                     if let Some(filters) = filters {
                         filters.validate()?;
                     }
-                    let oid = if let Some(ref_id) = ref_id {
+                    let oid = if let Some(revision) =
+                        ref_id.and_then(|id| id.strip_prefix("revision:"))
+                    {
+                        self.resolve_commit(revision)?
+                    } else if let Some(ref_id) = ref_id {
                         read_refs(self.git.as_ref(), &self.root)?
                             .into_iter()
                             .find(|reference| reference.id == ref_id)
@@ -198,6 +232,11 @@ impl WorktreeSession {
             worktree_id: self.id.clone(),
             refs,
         })
+    }
+
+    pub fn head_message(&self) -> Result<String, CommandError> {
+        let oid = self.resolve_commit("HEAD")?;
+        read_commit_message(self.git.as_ref(), &self.root, &oid)
     }
 
     pub fn read_commit_details(
@@ -370,6 +409,13 @@ impl WorktreeSession {
             }
         };
         self.ensure_open()?;
+        self.check_recovery_paths(
+            OperationKind::Rebase,
+            match action {
+                RebaseAction::Abort => OperationStep::Abort,
+                RebaseAction::Continue => OperationStep::Continue,
+            },
+        )?;
         let args = ["rebase", argument].map(OsStr::new);
         let result = self.git.run(GitRequest {
             root: Some(&self.root),

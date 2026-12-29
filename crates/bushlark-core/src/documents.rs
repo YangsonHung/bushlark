@@ -36,9 +36,13 @@ impl TextBlob {
         }
     }
 
-    fn read(&self, git: &dyn GitRunner, root: &Path) -> Result<Option<String>, CommandError> {
+    pub(crate) fn bytes(
+        &self,
+        git: &dyn GitRunner,
+        root: &Path,
+    ) -> Result<Option<Vec<u8>>, CommandError> {
         let Self::Object(oid) = self else {
-            return Ok(Some(String::new()));
+            return Ok(None);
         };
         let output = run(git, Some(root), &["cat-file", "blob", oid])?;
         if !output.status.success() {
@@ -48,10 +52,15 @@ impl TextBlob {
                 &output,
             ));
         }
-        if output.stdout.contains(&0) {
+        Ok(Some(output.stdout))
+    }
+
+    fn read(&self, git: &dyn GitRunner, root: &Path) -> Result<Option<String>, CommandError> {
+        let bytes = self.bytes(git, root)?.unwrap_or_default();
+        if bytes.contains(&0) {
             return Ok(None);
         }
-        Ok(String::from_utf8(output.stdout).ok())
+        Ok(String::from_utf8(bytes).ok())
     }
 }
 
@@ -89,6 +98,11 @@ pub(crate) fn read_worktree_documents(
     staged_patch: &[u8],
     unstaged_patch: &[u8],
 ) -> Result<(Option<DiffDocuments>, Option<DiffDocuments>), CommandError> {
+    if file.view.worktree_status == '?' && has_text_hunks(unstaged_patch) {
+        let document = reconstruct_worktree_text("", unstaged_patch)
+            .and_then(|after| DiffDocuments::changed(String::new(), after));
+        return Ok((None, document));
+    }
     let Some(versions) = &file.versions else {
         return Ok((None, None));
     };

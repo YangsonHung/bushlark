@@ -1,0 +1,527 @@
+use super::*;
+use crate::features::workbench::diff::{Content, Origin};
+use bushlark_core::StoredSource;
+use gpui_kit::component::menu::DropdownMenu;
+
+impl Workbench {
+    pub(super) fn choose_stored_files(
+        &self,
+        source: StoredSource,
+        initial: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tr = language(cx);
+        let revision = matches!(source, StoredSource::Commit { .. });
+        let title = match &source {
+            StoredSource::Stash(stash) => format!("stash@{{{}}}", stash.index),
+            StoredSource::Shelf(entry) => entry.title.clone(),
+            StoredSource::Commit { oid, reverse } => {
+                let action = if *reverse {
+                    tr("Reverse Changes", "反向应用更改")
+                } else {
+                    tr("Apply Changes", "应用更改")
+                };
+                format!("{action}  {}", short_oid(oid))
+            }
+        };
+        self.query(
+            w,
+            cx,
+            move |s| s.stored_changes(source),
+            move |this, data, w, cx| {
+                if !this.active {
+                    return;
+                }
+                let tr = language(cx);
+                let owner = cx.weak_entity();
+                let mut form = Form::new(title.clone(), tr("Continue", "继续")).choice(
+                    tr("Action", "操作"),
+                    [
+                        tr("Show Diff", "显示差异"),
+                        if revision {
+                            tr("Apply to Working Tree", "应用到工作区")
+                        } else {
+                            tr("Apply and Keep Record", "应用并保留记录")
+                        },
+                        tr("Apply to Index Only", "仅应用到暂存区"),
+                    ],
+                    usize::from(revision),
+                );
+                for path in data.paths() {
+                    form = form.check(path.to_owned(), initial.as_deref() == Some(path));
+                }
+                let data = Arc::new(data);
+                form.open(w, cx, move |v, w, cx| {
+                    if !v.checks.iter().any(|on| *on) {
+                        w.push_notification(
+                            Notification::warning(tr("Select files first.", "请先选择文件。")),
+                            cx,
+                        );
+                        return false;
+                    }
+                    let data = data.clone();
+                    let _ = owner.update(cx, |this, cx| {
+                        if v.choices[0] == 0 {
+                            let title = title.clone();
+                            this.query(
+                                w,
+                                cx,
+                                move |_| data.selected_patch(&v.checks),
+                                move |this, patch, w, cx| {
+                                    this.open_diff(
+                                        Content::patch(title, patch, Origin::ReadOnly),
+                                        w,
+                                        cx,
+                                    );
+                                },
+                            );
+                        } else {
+                            let staged = v.choices[0] == 2;
+                            this.write(
+                                if staged {
+                                    "git apply --cached"
+                                } else {
+                                    "git apply"
+                                },
+                                w,
+                                cx,
+                                move |s| s.apply_stored_changes(&data, &v.checks, staged),
+                            );
+                        }
+                    });
+                    true
+                });
+            },
+        );
+    }
+
+    pub(super) fn update_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.panel {
+            Panel::Files => self.read_files(w, cx),
+            Panel::Shelves => self.query(
+                w,
+                cx,
+                WorktreeSession::list_shelves,
+                |this, entries, _, _| this.shelves = entries,
+            ),
+            Panel::Remotes => {
+                self.query(w, cx, WorktreeSession::is_shallow, |this, shallow, _, _| {
+                    this.shallow = shallow
+                })
+            }
+            Panel::Worktrees => {
+                self.query(w, cx, WorktreeSession::submodules, |this, modules, _, _| {
+                    this.modules = modules
+                })
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn shelve_selected(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        let candidates = self
+            .data
+            .status
+            .files
+            .iter()
+            .filter(|f| !f.unmerged && f.worktree_status == 'M')
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            w.push_notification(
+                Notification::new().message(tr(
+                    "No tracked files have unstaged edits.",
+                    "没有已跟踪文件的未暂存修改。",
+                )),
+                cx,
+            );
+            return;
+        }
+        let owner = cx.weak_entity();
+        let mut form = Form::new(tr("Shelve Changes", "搁置更改"), tr("Preview", "预览"));
+        let mut ids = vec![];
+        for file in candidates {
+            form = form.check(file.path.clone(), self.checked.read(cx).includes(&file.id));
+            ids.push(file.id.clone());
+        }
+        form.open(w, cx, move |values, w, cx| {
+            let picked = ids
+                .iter()
+                .zip(values.checks)
+                .filter(|(_, on)| *on)
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            if picked.is_empty() {
+                return false;
+            }
+            let _ = owner.update(cx, |this, cx| this.shelve(picked, w, cx));
+            true
+        });
+    }
+
+    pub(super) fn shelve(&self, ids: Vec<String>, w: &mut Window, cx: &mut Context<Self>) {
+        self.query(
+            w,
+            cx,
+            move |s| s.preview_shelf(&ids),
+            |this, preview, w, cx| {
+                if !this.active {
+                    return;
+                }
+                let tr = language(cx);
+                let owner = cx.weak_entity();
+                let caption = tr("Shelve unstaged edits?", "搁置并撤回这些未暂存改动？");
+                let name = preview.paths.first().cloned().unwrap_or_default();
+                let note = preview.paths.join("\n");
+                let preview = Arc::new(preview);
+                Form::new(caption, tr("Shelve", "搁置"))
+                    .note(note)
+                    .field(tr("Name", "名称"), name)
+                    .open(w, cx, move |values, w, cx| {
+                        let preview = preview.clone();
+                        let title = values.fields[0].clone();
+                        if title.is_empty() {
+                            return false;
+                        }
+                        let _ = owner.update(cx, |this, cx| {
+                            this.write_then(
+                                "Shelve",
+                                w,
+                                cx,
+                                move |s| s.shelve(&preview, &title),
+                                |this, (), w, cx| this.open_panel(Panel::Shelves, w, cx),
+                            )
+                        });
+                        true
+                    });
+            },
+        );
+    }
+
+    pub(super) fn shelf_view(&self, cx: &Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let tr = language(cx);
+        v_flex()
+            .id("shelf-list")
+            .size_full()
+            .overflow_y_scroll()
+            .p_1()
+            .when(self.shelves.is_empty(), |el| {
+                el.child(key_label(tr("No shelved changes", "没有搁置的更改"), cx).p_3())
+            })
+            .children(self.shelves.iter().enumerate().map(|(i, entry)| {
+                let owner = cx.weak_entity();
+                let item = entry.clone();
+                let view = item.clone();
+                v_flex()
+                    .id(("shelf", i))
+                    .w_full()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(icon(Glyph::Layers))
+                            .child(label(entry.title.clone()).flex_1())
+                            .child(
+                                tool(
+                                    ("shelf-menu", i),
+                                    Glyph::Ellipsis,
+                                    tr("Shelf actions", "搁置操作"),
+                                )
+                                .dropdown_menu(
+                                    move |menu, _, _| {
+                                        let (restore, rename, remove) =
+                                            (item.clone(), item.clone(), item.clone());
+                                        let files = item.clone();
+                                        menu.item(menu_item(
+                                            &owner,
+                                            tr("Unshelve…", "取消搁置…"),
+                                            move |_, w, cx| {
+                                                let owner = cx.weak_entity();
+                                                let item = restore.clone();
+                                                Form::new(
+                                                    tr("Restore Shelved Files", "恢复搁置文件"),
+                                                    tr("Restore", "恢复"),
+                                                )
+                                                .note(item.title.clone())
+                                                .check(tr("Keep on shelf", "保留搁置记录"), false)
+                                                .open(w, cx, move |v, w, cx| {
+                                                    let entry = item.clone();
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        this.write("Unshelve", w, cx, move |s| {
+                                                            s.restore_shelf(&entry, v.checks[0])
+                                                        })
+                                                    });
+                                                    true
+                                                });
+                                            },
+                                        ))
+                                        .item(menu_item(
+                                            &owner,
+                                            tr("Choose Files…", "选择文件…"),
+                                            move |this, w, cx| {
+                                                this.choose_stored_files(
+                                                    StoredSource::Shelf(files.clone()),
+                                                    None,
+                                                    w,
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                        .item(menu_item(
+                                            &owner,
+                                            tr("Rename…", "重命名…"),
+                                            move |_, w, cx| {
+                                                let owner = cx.weak_entity();
+                                                let item = rename.clone();
+                                                Form::new(
+                                                    tr("Rename Shelf", "重命名搁置记录"),
+                                                    tr("Rename", "重命名"),
+                                                )
+                                                .field(tr("Name", "名称"), item.title.clone())
+                                                .open(w, cx, move |v, w, cx| {
+                                                    let entry = item.clone();
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        this.write(
+                                                            "Rename shelf",
+                                                            w,
+                                                            cx,
+                                                            move |s| {
+                                                                s.rename_shelf(&entry, &v.fields[0])
+                                                            },
+                                                        )
+                                                    });
+                                                    true
+                                                });
+                                            },
+                                        ))
+                                        .item(
+                                            menu_item(
+                                                &owner,
+                                                tr("Delete…", "删除…"),
+                                                move |_, w, cx| {
+                                                    let owner = cx.weak_entity();
+                                                    let item = remove.clone();
+                                                    Form::new(
+                                                        tr(
+                                                            "Delete shelved changes?",
+                                                            "删除搁置的改动？",
+                                                        ),
+                                                        tr("Delete", "删除"),
+                                                    )
+                                                    .note(item.title.clone())
+                                                    .danger()
+                                                    .open(w, cx, move |_, w, cx| {
+                                                        let entry = item.clone();
+                                                        let _ = owner.update(cx, |this, cx| {
+                                                            this.write(
+                                                                "Delete shelf",
+                                                                w,
+                                                                cx,
+                                                                move |s| s.delete_shelf(&entry),
+                                                            )
+                                                        });
+                                                        true
+                                                    });
+                                                },
+                                            )
+                                            .danger(),
+                                        )
+                                    },
+                                ),
+                            ),
+                    )
+                    .child(key_label(
+                        format!(
+                            "{}   {} {}",
+                            timestamp(entry.created_at),
+                            entry.file_count,
+                            tr("files", "个文件")
+                        ),
+                        cx,
+                    ))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let entry = view.clone();
+                        this.query(
+                            w,
+                            cx,
+                            move |s| {
+                                Ok(Content::patch(
+                                    entry.title.clone(),
+                                    s.read_shelf(&entry)?,
+                                    Origin::ReadOnly,
+                                ))
+                            },
+                            |this, content, w, cx| this.open_diff(content, w, cx),
+                        );
+                    }))
+                    .test_support()
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn nested_view(&self, cx: &Context<Self>) -> AnyElement {
+        let tr = language(cx);
+        let p = palette(cx);
+        v_flex()
+            .w_full()
+            .gap_2()
+            .px_2()
+            .pt_3()
+            .when(!self.modules.is_empty(), |el| {
+                el.child(label(tr("Submodules", "子模块")).font_weight(FontWeight::SEMIBOLD))
+            })
+            .children(self.modules.iter().enumerate().map(|(i, module)| {
+                let path = self.session.root().join(&module.path);
+                let selected = module.clone();
+                let current = module
+                    .current_oid
+                    .as_deref()
+                    .map(short_oid)
+                    .unwrap_or(tr("Not initialized", "未初始化"));
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(label(module.path.clone()).flex_1())
+                            .child(
+                                tool(("open-module", i), Glyph::FolderOpen, tr("Open", "打开"))
+                                    .disabled(module.current_oid.is_none())
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(WorkbenchEvent::Open(path.clone()))
+                                    })),
+                            )
+                            .child(
+                                tool(
+                                    ("update-module", i),
+                                    Glyph::Download,
+                                    tr("Update Submodule", "更新子模块"),
+                                )
+                                .disabled(module.conflicted)
+                                .on_click(cx.listener(
+                                    move |_, _, w, cx| {
+                                        let owner = cx.weak_entity();
+                                        let selected = selected.clone();
+                                        let target = format!(
+                                            "{}  →  {}",
+                                            selected.path,
+                                            short_oid(&selected.expected_oid)
+                                        );
+                                        Form::new(
+                                            tr("Update Submodule?", "更新子模块？"),
+                                            tr("Update", "更新"),
+                                        )
+                                        .note(target)
+                                        .open(
+                                            w,
+                                            cx,
+                                            move |_, w, cx| {
+                                                let module = selected.clone();
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.write(
+                                                        "git submodule update --init",
+                                                        w,
+                                                        cx,
+                                                        move |s| s.update_submodule(&module),
+                                                    )
+                                                });
+                                                true
+                                            },
+                                        );
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(key_label(
+                        if module.conflicted {
+                            tr("Conflicted", "有冲突").into()
+                        } else {
+                            format!("{current}  →  {}", short_oid(&module.expected_oid))
+                        },
+                        cx,
+                    ))
+            }))
+            .child(
+                Button::new("discover")
+                    .small()
+                    .icon(icon(Glyph::FolderSearch))
+                    .label(tr("Find Nested Repositories", "查找嵌套仓库"))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.query(
+                            w,
+                            cx,
+                            WorktreeSession::nested_repositories,
+                            move |this, paths, w, cx| {
+                                if paths.is_empty() {
+                                    w.push_notification(
+                                        Notification::new().message(tr(
+                                            "No nested repositories found.",
+                                            "未找到嵌套仓库。",
+                                        )),
+                                        cx,
+                                    );
+                                }
+                                this.nested = paths;
+                            },
+                        );
+                    })),
+            )
+            .children(self.nested.iter().enumerate().map(|(i, path)| {
+                let name = path
+                    .strip_prefix(self.session.root())
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .to_string();
+                let path = path.clone();
+                h_flex()
+                    .id(("nested", i))
+                    .rounded(px(4.))
+                    .h(px(25.))
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.hover))
+                    .child(icon(Glyph::FolderGit2))
+                    .child(label(name).text_ellipsis_start())
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(WorkbenchEvent::Open(path.clone()))),
+                    )
+                    .test_support()
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn complete_history(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        if self.data.info.remotes.is_empty() {
+            self.remote_form(None, w, cx);
+            return;
+        }
+        let owner = cx.weak_entity();
+        let names = self
+            .data
+            .info
+            .remotes
+            .iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>();
+        Form::new(
+            tr("Get Complete History", "获取完整历史"),
+            tr("Fetch", "获取"),
+        )
+        .choice(tr("Remote", "远程仓库"), names.clone(), 0)
+        .open(w, cx, move |v, w, cx| {
+            let name = names[v.choices[0]].clone();
+            let _ = owner.update(cx, |this, cx| {
+                this.write("git fetch --unshallow", w, cx, move |s| s.unshallow(&name))
+            });
+            true
+        });
+    }
+}

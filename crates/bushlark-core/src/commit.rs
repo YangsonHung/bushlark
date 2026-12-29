@@ -109,14 +109,18 @@ pub(crate) fn read_commit_files(
             &output,
         ));
     }
-    if output.stdout.is_empty() {
+    parse_commit_files(oid, &output.stdout)
+}
+
+pub(crate) fn parse_commit_files(
+    oid: &str,
+    data: &[u8],
+) -> Result<Vec<CommitFileEntry>, CommandError> {
+    if data.is_empty() {
         return Ok(Vec::new());
     }
 
-    let records = output
-        .stdout
-        .strip_suffix(b"\0")
-        .ok_or_else(malformed_files)?;
+    let records = data.strip_suffix(b"\0").ok_or_else(malformed_files)?;
     let mut fields = records.split(|byte| *byte == 0);
     let mut files = Vec::new();
     while let Some(metadata) = fields.next() {
@@ -196,6 +200,7 @@ pub(crate) fn read_commit_patch(
             "--no-textconv",
             "--no-color",
             "-M",
+            "--binary",
             "--src-prefix=a/",
             "--dst-prefix=b/",
         ]

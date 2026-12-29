@@ -19,7 +19,7 @@ pub enum HeadState {
 }
 
 impl HeadState {
-    pub(crate) fn oid(&self) -> Option<&str> {
+    pub fn oid(&self) -> Option<&str> {
         match self {
             Self::Attached { oid, .. } | Self::Detached { oid } => Some(oid),
             Self::Unborn { .. } => None,
@@ -36,7 +36,7 @@ pub struct WorktreeSummary {
     pub head: HeadState,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeSnapshot {
     pub worktree_id: String,
@@ -45,7 +45,7 @@ pub struct WorktreeSnapshot {
     pub rebase: RebaseState,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     pub id: String,
@@ -55,7 +55,7 @@ pub struct ChangedFile {
     pub unmerged: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RebaseState {
     Idle,
@@ -204,6 +204,7 @@ pub(crate) struct FileEntry {
 pub(crate) struct FileVersions {
     pub(crate) head: Option<TextBlob>,
     pub(crate) index: Option<TextBlob>,
+    pub(crate) index_mode: u32,
     pub(crate) worktree_text: bool,
 }
 
@@ -255,6 +256,11 @@ fn tracked_file(
     let versions = normal.then(|| FileVersions {
         head: TextBlob::from_git(fields[3], fields[6]),
         index: TextBlob::from_git(index_mode, fields[7]),
+        index_mode: match index_mode {
+            b"100644" => 0o100644,
+            b"100755" => 0o100755,
+            _ => 0,
+        },
         worktree_text: matches!(worktree_mode, b"000000" | b"100644" | b"100755"),
     });
     file_entry(

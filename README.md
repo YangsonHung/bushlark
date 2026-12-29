@@ -2,118 +2,128 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-<img src="src-tauri/icons/icon.png" alt="Bushlark app icon" width="88">
+<img src="resources/icons/icon.png" alt="Bushlark app icon" width="88">
 
-Bushlark is a desktop Git client for macOS. Trace changes in the commit graph, compare files side by side, and stage the hunks you want. [Download for macOS](https://github.com/YangsonHung/bushlark/releases/latest)
-
-## Features
-
-- **Repositories.** Create, open, and clone repositories. Reopen recent worktrees, including linked worktrees created with `git worktree`.
-- **Commit history.** Browse branch and tag histories in the commit graph. Filter by author, date, or path, then inspect a commit and its changed files.
-- **Diff views.** Open comparisons in an editor tab or a separate window. Switch between side-by-side and unified views. In the side-by-side view, ribbons connect corresponding changes and the panes scroll together.
-- **Hunk staging.** Stage selected hunks in tracked text files while preserving previously staged changes and unselected edits.
-- **Rebase recovery.** Reopen the same worktree to continue or abort an interactive rebase started in the terminal.
-- **Settings.** Under **Settings → Appearance**, choose from 12 interface themes or set a separate diff theme. Under **Settings → Fonts**, set the font family for each workspace area. Under **Settings → Language**, choose English (the default) or Simplified Chinese.
+Bushlark is a Git client for Apple silicon Macs. Its native Rust interface uses [GPUI](https://github.com/zed-industries/gpui) and [GPUI Kit](https://github.com/longbridge/gpui-kit). The Rust core runs system Git.
 
 ## Installation
 
-Bushlark uses system Git (`/usr/bin/git`). The macOS installer uses ad hoc signing.
+Bushlark requires an Apple silicon Mac running macOS 13.3 or later and system Git.
 
-### Install on macOS with Homebrew
+### Homebrew
 
 ```sh
 brew install --cask yangsonhung/tap/bushlark
 ```
 
-Homebrew downloads the Apple silicon DMG from GitHub Releases and verifies its SHA-256 checksum. [Homebrew tap](https://github.com/YangsonHung/homebrew-tap)
+For an existing [tap](https://github.com/YangsonHung/homebrew-tap) installation, run `brew update` followed by `brew upgrade --cask bushlark`.
 
 ### Manual installation
 
-Download the DMG and the matching `SHA256SUMS` file from GitHub Releases. [Latest release](https://github.com/YangsonHung/bushlark/releases/latest)
-
-| Platform | Installer | System requirements |
-| --- | --- | --- |
-| Mac with Apple silicon | `Bushlark_<version>_aarch64.dmg` | macOS 13.3 or later |
-
-In the directory containing the DMG, verify the SHA-256 checksum.
+Download the Apple silicon DMG and `SHA256SUMS` from the [latest GitHub release](https://github.com/YangsonHung/bushlark/releases/latest). Save both files in the same directory, then run the following command there.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 ```
 
-If the checksum matches, open the DMG and drag **Bushlark.app** into **Applications**. Launch Bushlark from **Applications**.
+If the checksum matches, open the DMG and drag **Bushlark.app** into **Applications**. The app uses an ad hoc signature and has not been notarized by Apple.
 
 ### macOS says the app is damaged
 
-If macOS says that Bushlark.app is damaged and can't be opened, verify that the DMG came from a trusted source and that its SHA-256 checksum matches. After moving the app to **Applications**, run the following command to clear the download quarantine flag for Bushlark, then open it again.
+If macOS blocks the app, check the source and checksum of the download. Discard a mismatched image. You can also [run from source](#run-from-source).
+
+## Run from source
+
+Install Xcode, Rust and system Git. Run this command at the repository root. Cargo downloads the dependencies on the first build.
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Bushlark.app"
+cargo run --locked --release
 ```
 
-## Quick start
-
-1. Launch Bushlark, click **Open**, and select a repository directory.
-2. Select a commit in the graph and double-click a file in the right pane to view its diff.
-3. To stage a working tree change, switch to **Changes** in the left sidebar. Open an unstaged file, select a hunk, and click **Stage hunk**.
-
-To resume a rebase, resolve conflicts in the terminal or an external editor, then stage the resolutions with `git add`. Return to Bushlark, refresh the worktree, and click **Continue rebase**.
-
-To open settings, click the gear in the launcher or workbench, or press `⌘,`.
-
-Use the Diff toolbar's display mode menu to move the current comparison between the editor tab and its own window. The choice also applies to the next diff you open. Set this preference in **Settings → Diff → Open Diff as Editor Tab**.
-
-## Development
-
-Use an Apple silicon Mac with Xcode, system Git, Rust, Node.js 24.22.3, and pnpm 12.23.0. Bushlark uses your default Rust toolchain. Install dependencies from the repository root.
+To open one or more worktrees at launch, pass their paths.
 
 ```sh
-pnpm install --frozen-lockfile
+cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 ```
 
-### Run the development build
+## Work with changes
+
+1. Open, create or clone a repository in the launcher, or drop a directory onto the window. Switch repositories in the title bar.
+2. Select a commit in the graph. Double-click a file on the right to compare it with its first parent. Clicking a branch filters history. Use the branch menu to check it out.
+3. Check the files to include in the **Commit** panel. Double-click a file and use the arrows to select a hunk, or drag across line numbers. Use the checkbox in the toolbar to limit that file's contribution. The staging buttons write to the Git index immediately.
+4. Enter a message and press `⌘Enter`. To commit the index instead, enable **Settings → Git → Use the staging area**.
+
+In checkbox mode, a partially staged file defaults to its staged version. The active changelist collects new tracked edits. Once you make an explicit selection, a refresh will not add other files to it. For eligible text files, choose **Edit Index in Three Panes** in the diff menu. Saving the middle pane only changes the index.
+
+| View | Actions |
+| --- | --- |
+| Log | Filter by text, hash, ref, author, date or path. Bookmark commits, compare revisions, verify signatures, browse a historic tree, apply selected files, cherry-pick, revert, reset or edit a rebase plan. |
+| Files | Find files, edit working text, inspect file or line history, compare annotated revisions across renames, or compare with another revision or the clipboard. |
+| Diff | Switch between split and unified views, highlight words or characters, fold, search, compare images, detach a window, stage or unstage files, hunks and lines. |
+| Branches and remotes | Create, switch, track, rename or delete local branches. Manage tags and remotes, fast-forward selected branches, compare unique commits, fetch across open repositories, pull or preview commits and files before pushing. |
+| Worktrees | Add, open, lock, move, remove or prune worktrees. Find nested repositories and inspect or update submodules. |
+| Stashes and shelf | Apply a stash to a new branch. Restore files from a stash or shelf, or preview, export and apply patches. |
+| Conflicts | Reopen a paused operation. Use the three-way merge editor, then continue, skip or abort where Git supports it. |
+
+Right-click a file in commit details to apply or reverse selected changes, extract them into a new commit, or remove them from history. Extracting preserves the tip tree and local edits. Removing needs a clean index and no tracked edits. Git replays later commits and may pause for conflict resolution. The log toolbar offers Undo while the branch still points to the completed rewrite.
+
+The file rewrite uses `git commit-tree`, which skips ordinary commit hooks. The application honors `commit.gpgSign` and requires signing when replacing signed commits. It refuses to rewrite commits known to be published on the current protected branch.
+
+Interactive rebase supports linear histories. During a rebase, stage 2 on the left represents the upstream and replayed commits. Stage 3 on the right represents the commit being replayed. For symlink conflicts, select the link target. For submodule conflicts, select the commit to record in the parent index. This leaves the nested worktree untouched. Remote commands use the machine's Git credential helpers and SSH environment.
+
+**Git → Repository Identity and Signing** sets a repository-local name, email, signing format, key ID or public key path and signing default. These settings are shared by linked worktrees. Clearing a field removes its local override. Use a configured signing program or SSH agent for the key itself.
+
+For a merge commit, select the mainline parent when cherry-picking or reverting. In **Git → Rebase**, enter the upstream to exclude from replay. Leave **New base** empty to rebase onto that upstream, or specify a separate destination. You can preserve merges or keep originally empty commits.
+
+The commit options menu supports a custom author, sign-off, signing with your configured key, Git hooks, whitespace checks and checks for added TODO or FIXME markers. The signing and verification tools use your Git configuration.
+
+A push preview uses local remote-tracking refs. Fetch first to refresh them. When fetch and push destinations differ, the preview lists all reachable commits and disables force push. Deleting a remote tag or branch uses an explicit lease for the object shown in the preview. Bushlark protects `main` and `master` from remote deletion and force pushes.
+
+## Keyboard shortcuts
+
+| Keys | Actions |
+| --- | --- |
+| `⌘O` / `⌘N` | Open or create a repository |
+| `⌘1` / `⌘9` / `⌘0` | Files, log, commit panel |
+| `⌃V` | Find Git actions |
+| `⌘K` / `⌘Enter` | Focus the commit message, commit |
+| `⌥⌘Enter` / `⇧⌘K` | Commit and preview a push, push |
+| `⌃M` / `⌃⌥M` | Message history and template, toggle amend |
+| `⇧⌘M` / `⌥⌘A` / `⌥⌘Z` | Move a changed file to a list, stage it or discard unstaged edits |
+| `⌘T` / `⌘R` | Pull, refresh |
+| `⌃⇧→` / `⌃⇧←` | Next or previous file in a diff |
+| `⌘D` / `F7` / `⇧F7` | Show diff, next change, previous change |
+| `⌘,` | Change themes, fonts, language, diff or Git preferences |
+
+The native client stores preferences, recent worktrees and changelists in `~/Library/Application Support/com.yangsonhung.bushlark/settings.json`. It does not import preferences from the previous web view. Git supplies the repository's commits, refs, index and in-progress operations directly.
+
+## Build an installer
+
+The repository's verification and packaging scripts use Node.js. See [`.nvmrc`](.nvmrc) for the version. No npm installation is required.
 
 ```sh
-pnpm build
-pnpm tauri dev
+node scripts/package-macos.mjs
 ```
 
-After editing the frontend, run `pnpm build` again to update the static files loaded by the desktop app.
+Find the app in `target/macos/Bushlark.app` and the DMG, `SHA256SUMS` and local Homebrew cask in `target/macos/<version>/`. The script verifies the arm64 binary, ad hoc signature and disk image. It leaves running clients open. The bundle declares macOS 13.3 as the minimum version. See the [acceptance record](docs/features/2026-11-30-MacOSClient/overview.md) for the tested configuration.
 
-### Build an installer
-
-```sh
-pnpm package:macos
-```
-
-After building, this command quits any running Bushlark instance and replaces `target/release/bundle/macos/Bushlark.app`. Find the DMG and `SHA256SUMS` in `target/macos-release/<version>/`, then follow the manual installation steps. [Manual installation](#manual-installation)
-
-### Run tests
+## Verification
 
 ```sh
-pnpm check:boundaries
-pnpm test
+node scripts/check-fsd-boundaries.mjs
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --release --all-targets -- -D warnings
 cargo test --locked --workspace --release
+node scripts/verify-native.mjs
 ```
 
-## Documentation
+The last command drives hidden native windows against isolated temporary Git repositories. Run it in a graphical macOS session. The distribution build leaves the test driver disabled.
 
-Tauri hosts the React and CodeMirror UI. The frontend uses Feature-Sliced Design (FSD), and the Rust core calls system Git.
+## Documentation and licensing
 
-- Modules, data flow, and dependency versions. [Architecture](docs/architecture/ARCHITECTURE.md)
-- macOS client features, Tauri interfaces, and acceptance scenarios. [Client overview](docs/features/2026-11-30-MacOSClient/overview.md)
-- Desktop framework and Git backend choices. [Technology evaluation](docs/architecture/ANALYSIS.md)
+- [Architecture](docs/architecture/ARCHITECTURE.md), [technology choices](docs/architecture/ANALYSIS.md) and [client acceptance record](docs/features/2026-11-30-MacOSClient/overview.md)
+- [Contributing guidelines](AGENTS.md) and [issue tracker](https://github.com/YangsonHung/bushlark/issues/new)
 
-## Contributing
+Git interactions draw on [Rebased](https://github.com/DetachHead/rebased), [OpenIDEA](https://github.com/l0ng-ai/openidea) and [Winc](https://github.com/DEEIX-AI/Winc). Original Bushlark source is licensed under [Apache 2.0](LICENSE). The application bundle includes third-party notices and corresponding source for MPL-covered dependencies in `Contents/Resources/licenses/`.
 
-Include your macOS and Git versions and steps to reproduce when reporting an issue. Run the relevant tests before submitting a change. [Report an issue](https://github.com/YangsonHung/bushlark/issues/new) [Repository guidelines](AGENTS.md)
-
-## License
-
-Bushlark's original source code is available under the Apache License 2.0. Third-party components are distributed under their own licenses. [Apache License 2.0](LICENSE)
-
-The macOS package includes third-party notices and copies of the corresponding source for MPL-covered Rust dependencies. Find both in the app bundle's `Contents/Resources/licenses/` directory.
-
-## Acknowledgments
-
-Bushlark's Git workflows draw on Rebased. Its interface includes palettes adapted from open-source projects, and its diff editor uses UIW's CodeMirror themes. The app bundles Inter and JetBrains Mono under the SIL Open Font License. [Rebased](https://github.com/DetachHead/rebased) [Interface theme notices](src-tauri/licenses/interface-themes.txt) [Diff theme license](src-tauri/licenses/uiw-codemirror-themes.txt) [Inter license](src-tauri/licenses/inter.txt) [JetBrains Mono license](src-tauri/licenses/jetbrains-mono.txt)
+[Interface palettes](resources/licenses/interface-themes.txt) / [Diff palettes](resources/licenses/uiw-codemirror-themes.txt) / [File icons](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)

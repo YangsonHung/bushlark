@@ -1,140 +1,136 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { writeRustDistributionNotices } from "./rust-distribution-notices.mjs";
 
-function run(command, args) {
+const projectRoot = fileURLToPath(new URL("../", import.meta.url));
+const targetRoot = join(projectRoot, "target");
+const productName = "Bushlark";
+const executableName = "bushlark";
+const identifier = "com.yangsonhung.bushlark";
+const minimumMacOS = "13.3";
+const appName = productName + ".app";
+const appPath = join(targetRoot, "macos", appName);
+const releaseRoot = join(targetRoot, "macos");
+
+function run(command, args, input) {
   return execFileSync(command, args, {
+    cwd: projectRoot,
+    input,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
+    stdio: [input ? "pipe" : "ignore", "pipe", "inherit"],
   }).trim();
+}
+
+function assembleApp(path, version) {
+  const contents = join(path, "Contents");
+  const resources = join(contents, "Resources");
+  const licenses = join(resources, "licenses");
+  const executable = join(contents, "MacOS", executableName);
+  mkdirSync(dirname(executable), { recursive: true });
+  mkdirSync(licenses, { recursive: true });
+
+  copyFileSync(join(targetRoot, "release", executableName), executable);
+  if (run("/usr/bin/lipo", ["-archs", executable]) !== "arm64") {
+    throw new Error("The release requires an arm64 executable.");
+  }
+  copyFileSync(join(projectRoot, "resources", "icons", "icon.icns"), join(resources, "icon.icns"));
+  const licenseDirectory = join(projectRoot, "resources", "licenses");
+  copyFileSync(join(projectRoot, "LICENSE"), join(licenses, "bushlark.txt"));
+  for (const name of [
+    "interface-themes.txt", "vscode-icons.txt", "uiw-codemirror-themes.txt",
+    "inter.txt", "jetbrains-mono.txt", "mpl-2.0.txt",
+  ]) {
+    copyFileSync(join(licenseDirectory, name), join(licenses, name));
+  }
+  writeRustDistributionNotices(projectRoot, licenseDirectory, licenses);
+
+  const info = {
+    CFBundleName: productName,
+    CFBundleDisplayName: productName,
+    CFBundleExecutable: executableName,
+    CFBundleIdentifier: identifier,
+    CFBundleIconFile: "icon.icns",
+    CFBundlePackageType: "APPL",
+    CFBundleShortVersionString: version,
+    CFBundleVersion: version,
+    CFBundleInfoDictionaryVersion: "6.0",
+    LSMinimumSystemVersion: minimumMacOS,
+    NSHighResolutionCapable: true,
+    NSPrincipalClass: "NSApplication",
+  };
+  const plist = join(contents, "Info.plist");
+  run("/usr/bin/plutil", ["-convert", "xml1", "-o", plist, "--", "-"], JSON.stringify(info));
+  run("/usr/bin/plutil", ["-lint", plist]);
+  run("/usr/bin/codesign", ["--force", "--sign", "-", path]);
+  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", path]);
+  const startup = execFileSync(executable, ["--check-startup"], {
+    encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "inherit"],
+  }).trim();
+  if (startup !== "Bushlark " + version + " ready") {
+    throw new Error("The signed application failed to open its native window.");
+  }
 }
 
 if (process.platform !== "darwin") {
   throw new Error("The macOS package must be built on macOS.");
 }
 
-const projectRoot = fileURLToPath(new URL("../", import.meta.url));
-const { productName, version, identifier, bundle } = JSON.parse(
-  readFileSync(join(projectRoot, "src-tauri", "tauri.conf.json"), "utf8"),
-);
-if (productName !== "Bushlark" || typeof version !== "string" || !/^\d[0-9a-zA-Z.+-]*$/.test(version)) {
-  throw new Error("Expected the Bushlark product name and a version suitable for an output path.");
+const metadata = JSON.parse(run("cargo", [
+  "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
+]));
+const version = metadata.packages.find((pkg) => pkg.name === executableName)?.version;
+if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+  throw new Error("Expected a numeric Bushlark release version in Cargo.toml.");
 }
 
-const targetRoot = join(projectRoot, "target");
-
-function runTauri(...args) {
-  execFileSync("pnpm", ["exec", "tauri", ...args], {
-    cwd: projectRoot,
-    env: { ...process.env, CARGO_TARGET_DIR: targetRoot },
-    stdio: "inherit",
-  });
-}
-
-let trashFailed = false;
-
-function trash(path) {
-  try {
-    run("/usr/bin/trash", [path]);
-  } catch (error) {
-    trashFailed = true;
-    throw error;
-  }
-}
-
-const appName = productName + ".app";
-const appPath = join(targetRoot, "release", "bundle", "macos", appName);
-
-runTauri("build", "--no-bundle");
-const releaseRoot = join(targetRoot, "macos-release");
 const releasePath = join(releaseRoot, version);
 const dmgName = productName + "_" + version + "_aarch64.dmg";
 const outputNames = [dmgName, "SHA256SUMS", "bushlark.rb"];
+const existing = lstatSync(releasePath, { throwIfNoEntry: false });
+if (existing && (!existing.isDirectory() ||
+    readdirSync(releasePath, { withFileTypes: true })
+      .some((entry) => !entry.isFile() || !outputNames.includes(entry.name)))) {
+  throw new Error("Unexpected files at the release path: " + releasePath);
+}
+
+const existingApp = lstatSync(appPath, { throwIfNoEntry: false });
+if (existingApp && (!existingApp.isDirectory() ||
+    run("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-",
+      join(appPath, "Contents", "Info.plist")]) !== identifier)) {
+  throw new Error("Unexpected application at the bundle path: " + appPath);
+}
+
+execFileSync("cargo", ["build", "--locked", "--release", "-p", executableName, "-j", "4"], {
+  cwd: projectRoot,
+  env: { ...process.env, CARGO_TARGET_DIR: targetRoot },
+  stdio: "inherit",
+});
 
 mkdirSync(releaseRoot, { recursive: true });
+mkdirSync(dirname(appPath), { recursive: true });
 const stagingPath = mkdtempSync(join(releaseRoot, ".package-"));
-
 try {
-  const resources = Object.fromEntries(bundle.resources.map((path) => [path, path]));
-  resources["../dist/frontend-notices.md"] = "licenses/frontend-notices.md";
-  resources["../node_modules/tailwindcss/LICENSE"] = "licenses/tailwindcss.txt";
-  resources["../LICENSE"] = "licenses/bushlark.txt";
-  resources["licenses/mpl-2.0.txt"] = "licenses/mpl-2.0.txt";
-  for (const file of writeRustDistributionNotices(projectRoot, stagingPath)) {
-    const source = relative(join(projectRoot, "src-tauri"), join(stagingPath, file));
-    resources[source] = "licenses/" + file;
-  }
-
-  run("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
-    ObjC.import("AppKit");
-    function run([identifier]) {
-      const runningApplications = () =>
-        $.NSRunningApplication.runningApplicationsWithBundleIdentifier(identifier);
-      const applications = runningApplications();
-      for (let index = 0; index < applications.count; index++) {
-        // JXA invokes Objective-C methods without arguments through property access.
-        void applications.objectAtIndex(index).terminate;
-      }
-
-      const deadline = Date.now() + 10000;
-      while (runningApplications().count > 0) {
-        if (Date.now() >= deadline) {
-          throw new Error("Bushlark is still running. Quit it and run packaging again.");
-        }
-        $.NSThread.sleepForTimeInterval(0.1);
-      }
-    }
-  `, identifier]);
-  if (lstatSync(appPath, { throwIfNoEntry: false })) {
-    trash(appPath);
-  }
-  runTauri("bundle", "--bundles", "app", "--config", JSON.stringify({ bundle: { resources } }));
-
   const imageRoot = join(stagingPath, "image");
   const stagedApp = join(imageRoot, appName);
   const stagedRelease = join(stagingPath, "release");
-  mkdirSync(imageRoot);
   mkdirSync(stagedRelease);
-
-  const infoPath = join(appPath, "Contents", "Info.plist");
-  const info = JSON.parse(run("/usr/bin/plutil", ["-convert", "json", "-o", "-", infoPath]));
-  const minimumMacOS = bundle.macOS.minimumSystemVersion;
-  if (
-    info.CFBundleIdentifier !== identifier ||
-    info.CFBundleShortVersionString !== version ||
-    info.CFBundleExecutable !== "bushlark" ||
-    info.LSMinimumSystemVersion !== minimumMacOS
-  ) {
-    throw new Error("The app bundle does not match the current config. Build " + appName + " again.");
-  }
-
-  const executable = join(appPath, "Contents", "MacOS", info.CFBundleExecutable);
-  if (run("/usr/bin/lipo", ["-archs", executable]) !== "arm64") {
-    throw new Error("The release requires an arm64 application bundle.");
-  }
-
-  const verifySignature = ["--verify", "--deep", "--strict", appPath];
-  const signature = spawnSync("/usr/bin/codesign", verifySignature, { stdio: "ignore" });
-  if (signature.error) throw signature.error;
-  if (signature.status !== 0) {
-    run("/usr/bin/codesign", ["--force", "--sign", "-", appPath]);
-    run("/usr/bin/codesign", verifySignature);
-  }
-
-  run("/usr/bin/ditto", [appPath, stagedApp]);
+  assembleApp(stagedApp, version);
   symlinkSync("/Applications", join(imageRoot, "Applications"));
+
   const dmgPath = join(stagedRelease, dmgName);
   run("/usr/bin/hdiutil", [
     "create", "-format", "UDZO", "-fs", "HFS+", "-volname", productName,
@@ -144,7 +140,6 @@ try {
 
   const sha256 = createHash("sha256").update(readFileSync(dmgPath)).digest("hex");
   writeFileSync(join(stagedRelease, "SHA256SUMS"), sha256 + "  " + dmgName + "\n");
-
   const dmgURL = pathToFileURL(join(releasePath, dmgName)).href;
   writeFileSync(join(stagedRelease, "bushlark.rb"), [
     'cask "bushlark" do',
@@ -164,20 +159,12 @@ try {
     "",
   ].join("\n"));
 
-  const existing = lstatSync(releasePath, { throwIfNoEntry: false });
-  if (existing) {
-    if (
-      !existing.isDirectory() ||
-      readdirSync(releasePath, { withFileTypes: true })
-        .some((entry) => !entry.isFile() || !outputNames.includes(entry.name))
-    ) {
-      throw new Error("The release path contains entries other than the generated package: " + releasePath);
-    }
-    trash(releasePath);
-  }
-
+  if (existingApp) rmSync(appPath, { recursive: true });
+  renameSync(stagedApp, appPath);
+  if (existing) rmSync(releasePath, { recursive: true });
   renameSync(stagedRelease, releasePath);
+  console.log("macOS application ready at " + appPath);
   console.log("macOS package ready in " + releasePath);
 } finally {
-  if (!trashFailed) trash(stagingPath);
+  rmSync(stagingPath, { recursive: true, force: true });
 }

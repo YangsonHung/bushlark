@@ -1,139 +1,56 @@
-# Bushlark macOS 客户端前端实施
+# 原生工作台实施与验收
 
-主窗口在仓库启动页和 Git 工作台之间切换。工作台支持分支历史、提交详情、历史 diff、区块暂存和 rebase 恢复。Diff 可在工作台标签页或独立窗口打开。 [Tauri 调用契约](overview.md#tauri-调用契约)
+[客户端总览](overview.md) / [技术架构](../../architecture/ARCHITECTURE.md) / [前端分层](../../../src/AGENTS.md) / [Git 核心](backend-implementation.md)
 
-## 页面与组件
+## 窗口与工作树
 
-`Workbench` 采用 Rebased `1.1.24` 的工作区组织方式。左侧工具栏切换分支树与变更，中央显示提交记录和 diff 标签页，右侧显示选中提交的详情。顶部显示实际工作树分支、仓库入口和刷新操作。两侧可拖动调整宽度，也可通过顶部按钮收起。 [Rebased 界面](https://github.com/DetachHead/rebased/blob/1.1.24/screenshot.png) [技术架构](../../architecture/ARCHITECTURE.md)
+[应用入口](../../../src/app/mod.rs)调用 GPUI Kit 初始化字体、界面和原生菜单。[Workspace](../../../src/pages/mod.rs) 接受启动参数、目录选择和拖放。打开相同工作树的子目录会复用已有标签。点击新建、克隆或最近仓库时，后台打开工作树，成功后切入仓库页面。在普通窗口中，启动页默认 800 × 650，工作台默认 1160 × 760。切换页面时分别恢复本次会话的尺寸。
 
-应用首次显示 800 × 650 的启动页。打开、关闭工作树时切换窗口尺寸，每个页面保留本次会话中的尺寸。日志工具栏提供作者、日期、路径筛选，提交筛选条件时重开历史会话。
+[Workbench](../../../src/widgets/workbench/mod.rs) 持有一个工作树的提交图、文件选择、消息草稿、已打开标签、独立差异窗口和 Git 会话。切换仓库不会清空其他工作树的临时状态。关闭最后一个仓库返回启动页。有编辑内容时先确认，正在执行 Git 写入的仓库会阻止关闭。
 
-| 入口或组件 | 层与切片 | 实施职责 |
-| --- | --- | --- |
-| `App` | `src/app` | 切换仓库启动页和工作台。仓库操作成功后用 `WorktreeSummary` 创建工作台。 |
-| `RepositoryLauncher` | `src/pages/repositories` | 搜索最近仓库，提供新建、打开、克隆和设置入口。以 Git 返回的根目录记录最近仓库。 |
-| `WorkbenchPage`、`Workbench` | `src/pages/workbench`、`src/widgets/workbench` | 页面装配工作台和设置入口。工作台协调分栏、文件选择和中央标签页。 |
-| 设置中心 | `src/features/settings` | 通过搜索和左侧目录打开外观、字体或语言设置，即时预览后选择应用、取消或确定。 |
-| `CommitGraph`、`CommitInspector` | `src/features/workbench/history` | 中央提交记录渲染定高虚拟列表与合并线。右侧随选择显示提交详情和文件树，双击文件或按 Enter 打开历史 diff。 |
-| `ChangesPane`、`RebaseBanner` | `src/features/workbench/worktree` | 按未暂存、已暂存和冲突分组，打开文件后显示工作树 diff。顶部按 Git 状态提供刷新、继续和中止，中止需要确认。 |
-| `DiffPane`、`CodeMirrorDiff` | `src/features/workbench/diff` | 标签页和独立窗口沿用同一个比较。工作树 diff 可切换已暂存与未暂存。文本 diff 按需加载 CodeMirror，双栏用两个只读编辑器，单列用 `unifiedMergeView`。可暂存时，只发送所选区块的索引。 |
+工作台主界面分为三栏。
 
-```mermaid
-flowchart LR
-    Changes["左侧变更"] --> WorktreeDiff["中央工作树 diff"]
-    History["中央提交记录"] --> Details["右侧提交文件树和详情"]
-    Details --> CommitDiff["中央历史 diff"]
-    WorktreeDiff -->|关闭| History
-    CommitDiff -->|关闭| History
-```
-
-基础按钮由 `src/shared/ui/button` 提供。确认行为使用 Radix UI，可拖动分栏使用 `react-resizable-panels`。Git 返回的错误消息用于说明具体失败原因。
-
-提交文件树和工作区变更列表共用 `FileRow`。vscode-icons 优先匹配完整文件名，再匹配最长后缀，未知类型显示通用图标。图标随应用打包，按界面明暗切换。文件行首次显示时加载映射。冲突文件显示警告图标，右侧徽标标记 Git 状态。 [文件图标许可](../../../src-tauri/licenses/vscode-icons.txt)
-
-## 设置中心
-
-从启动页左下角、工作台工具栏的齿轮或 `⌘,` 打开设置。Rebased 通过 `ShowSettingsAction` 打开统一的 `SettingsDialog`，外观页在主题下拉框改变时更新界面。 [设置入口](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/actions/ShowSettingsAction.java) [设置对话框](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/openapi/options/newEditor/SettingsDialog.java) [外观设置](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/ui/AppearanceConfigurable.kt)
-
-外观页提供 12 款界面主题，包括 Darcula、VS Code 深色和浅色，以及 IntelliJ Light、IntelliJ Dark、GitHub Primer Light、GitHub Primer Dark、Catppuccin Latte、Catppuccin Mocha、Rosé Pine Dawn、Solarized Light、Solarized Dark。Diff 默认跟随界面主题，也可从 UIW 的 45 款主题中单独选择。语言页默认使用英语，可切换为简体中文。 [配色来源与许可](../../../src-tauri/licenses/interface-themes.txt)
-
-字体页可为全局界面、仓库启动页、分支与变更侧栏、提交记录、提交详情和 diff 分别选择字体。Rebased 的英文界面用 Inter，中文等东亚语言环境选用系统界面字体，编辑器默认用 JetBrains Mono。Bushlark 内置本机 Rebased 1.1.24 同款的 Inter 3.019 和 JetBrains Mono 2.304。 [界面字体选择](https://github.com/DetachHead/rebased/blob/1.1.24/platform/platform-impl/src/com/intellij/ide/ui/laf/LafManagerImpl.kt#L1437) [编辑器默认字体](https://github.com/DetachHead/rebased/blob/1.1.24/platform/editor-ui-api/src/com/intellij/openapi/editor/colors/FontPreferences.java#L75)
-
-更改后会立即预览。**应用**保存并留在设置中心，**确定**保存并关闭，**取消**或按 Escape 恢复最近一次保存的设置。CodeMirror 用 `Compartment` 更新编辑器，切换设置时保留当前 diff。
-
-## 请求和状态
-
-在 `src/shared/api/git.ts` 封装类型化 `invoke` 并检查返回值。启动页用原生对话框选择仓库或新建与克隆的目标目录。取消选择时保留当前视图。从工作台返回启动页时，先结束后端工作树会话。 [Tauri Dialog](https://v2.tauri.app/plugin/dialog/) [共享契约](overview.md#tauri-调用契约)
-
-- 在工作树控制逻辑中维护当前 `WorktreeSummary`、打开进度和错误。成功打开新工作树时，用返回的 `worktreeId` 重置历史、文件与 diff 选择。打开失败时保留最近一次成功打开的工作树，并显示错误。
-- `useHistory` 持有当前历史范围、历史会话、已加载的行和追加状态。用 `read_history_page` 读取历史，首批省略 `historyId`，后续传当前 `historyId`。任一时刻发一个追加请求，按返回顺序拼接。实际 `HEAD` 变化时重开 `HEAD` 视图，选择其他引用或手动刷新时重开对应范围。
-- 打开成功后独立调度历史首批和 `read_status`。空仓库进入空历史状态。文件状态失败时在变更区显示错误，已经加载的提交图仍可浏览。
-- 工作区保持两种选择。工作树文件选择用 `fileId` 加所属分组表示，历史选择用 `historyId` 加提交 OID 表示。切换工作树或历史范围时，使对应选择和读取请求失效。
-- 选中提交时用 `read_commit_details` 读取右栏。打开右栏文件时用 `read_commit_diff`。每次更新前核对 `worktreeId`、`historyId`、提交 OID 和当前文件选择，快速切换时只显示最新请求的数据。
-- 从左侧打开文件时用 `read_diff` 读取工作树 diff，沿用串行读取和过期响应检查。回到提交记录时保留提交选择和滚动位置，焦点回到原来打开 diff 的文件或提交列表。
-- 暂存及 rebase 操作期间停用该工作树对应的写入按钮。写入结果使先前发起的状态及 diff 读取失效。用当前会话的新 `snapshot` 更新文件列表和 `HEAD`，返回的 `diff` 与选中文件一致时更新 diff 视图。选中文件已从变更列表消失时，清除选中项与 diff。快照重新读取失败时显示 `CommandError`，由用户刷新确认。
-
-```mermaid
-flowchart TD
-    Open["打开工作树"] --> Log["默认进入提交记录"]
-    Log --> Select["单击提交"]
-    Select --> Details["右栏更新文件和提交详情"]
-    Details -->|双击文件或按 Enter| HistoryDiff["在中央查看历史 diff"]
-    Open --> Changes["在左侧查看工作树变更"]
-    Changes -->|双击文件或按 Enter| WorktreeDiff["在中央查看工作树 diff"]
-    WorktreeDiff --> Stage["从未暂存区块发起暂存"]
-    Stage --> Changes
-    HistoryDiff -->|关闭 diff| Log
-    WorktreeDiff -->|关闭 diff| Log
-```
-
-```mermaid
-stateDiagram-v2
-    state "未打开工作树" as Empty
-    state "正在打开" as Opening
-    state "显示工作树" as Active
-    state "显示错误" as Failed
-    [*] --> Empty
-    Empty --> Opening : 选定目录
-    Active --> Opening : 选定另一目录
-    Opening --> Active : 收到工作树摘要
-    Opening --> Failed : 打开失败
-    Failed --> Opening : 重新选择
-    Failed --> Active : 关闭错误且已有工作树
-    Failed --> Empty : 关闭错误且尚未打开工作树
-```
-
-## 提交图
-
-每行根据 `nodeColumn` 绘制节点，根据 `segments` 的列和边缘位置绘制连线。布局直接使用后端返回的几何数据。列表只挂载视口及上下各至多 20 行，接近已加载末尾时读取下一批。在同一历史会话内保持 React 行键为提交 OID。
-
-提交记录显示图线、摘要、作者与时间。单击提交时选中该行并刷新右侧详情。分支树支持搜索本地分支、远程跟踪分支和标签。选择其中一项时以该引用重开历史。`HEAD` 的首批请求省略 `refId`。可按摘要或哈希定位已加载的行。
-
-分别显示首批加载、追加加载、空历史、读取失败和已到末尾的状态。追加失败时保留已显示的行，并允许重试。接到 `stale_history` 或发现当前范围的起点更新时重开首批。
-
-计时从目录选择完成开始，用同一前端时钟量到默认 `HEAD` 提交记录可见且可滚动。首屏读取独立于文件状态、分支选择器和提交详情。记录从批次返回到绘制的耗时，并通过 `record_history_timing` 以同一 `traceId` 回传。首屏是否达标以发布版 `.app` 的验收为准。 [实施与验收](overview.md#实施与验收)
-
-## 区块暂存和 rebase
-
-Diff 默认在工作台的编辑器标签页打开。通过 Diff 工具栏的显示方式菜单，可将当前比较移到独立窗口或移回标签页。也可从内嵌标签页的右键菜单移出。设置中的「在编辑器标签页中打开 Diff」控制同一个持久化偏好。Rebased 通过 `show.diff.as.editor.tab` 和 `MoveDiffEditorAction` 处理这些入口。 [位置偏好](https://github.com/DetachHead/rebased/blob/1.1.24/platform/diff-impl/src/com/intellij/diff/editor/DiffEditorTabFilesUtil.kt) [移动操作](https://github.com/DetachHead/rebased/blob/1.1.24/platform/diff-impl/src/com/intellij/diff/editor/DiffEditorTabFilesManagerImpl.kt)
-
-独立窗口按需创建，复用同一个 diff 组件和显示设置。工作台调用 `set_diff_window` 传入展示标识以打开窗口，传入空值以隐藏。读、写、当前比较来源和单双栏选择由工作台管理，独立窗口把用户操作连同展示标识交回工作台。切换位置时重建所在窗口的编辑器，滚动位置和区块导航重新定位。关闭独立窗口后回到工作台，切换工作树或历史选择失效时关闭对应的比较。
-
-- 左侧按暂存与工作区状态分组。同一文件在两侧有改动时可出现在两组，打开中央 diff 时保留所选分组作为初始视图。冲突文件集中在冲突组。
-- 中央 diff 用判别字段记录来源。工作树来源持有 `worktreeId`、`fileId` 与分组。历史来源还绑定 `historyId`、提交 OID 和文件标识。同一工作台内切换文件时沿用用户选择的 diff 布局。
-- 比较结果有 `DiffDocuments` 时，用 CodeMirror 只读展示 `before` 与 `after`。只有行尾符不同、或无法组成文本比较时，显示 Git 补丁。
-- 文本比较用 CodeMirror 官方语言目录匹配文件名，按需加载解析器。左右并排和单列沿用当前主题的语法配色。无法识别语言或解析器加载失败时，以纯文本显示比较。
-- 未暂存 diff 有 `selection` 时，用户可以定位上一个或下一个 Git 区块。点击**暂存区块**时，界面把 Rust 返回的 `diffId` 和对应 Git 区块的 `hunkIndex` 交给 `stage_hunk`。暂存完成后刷新变更分组和当前 diff。收到 `stale_diff` 时提示“改动已变化，请重新选择区块”，用新 diff 替换区块选择。
-- `RebaseBanner` 由 `RebaseState` 驱动。`idle` 时显示正常状态，`conflicted` 时用 `fileIds` 匹配文件列表里的冲突路径并开放刷新、中止，`can_continue` 时开放继续和中止。用户在外部解决并暂存冲突后，通过**刷新**更新按钮可用性。
-- 中止对话框说明操作会恢复到 rebase 开始前的状态。用户确认后才调用 `rebase_action`。若继续后又遇到冲突，按响应里的新 `snapshot.rebase` 刷新冲突列表。失败时显示 Git 操作结果，保留可用的恢复操作。
-
-### 双栏的变更与折叠
-
-Rebased 的 `SimpleDiffChangeUi` 提供左右两侧的起止行和变更类型。`DiffDividerDrawUtil` 根据两个编辑器各自的行高与滚动位置绘制中缝色带。`FoldingModelSupport` 在两侧均已折叠时连接未修改区域。 [变更区块](https://github.com/DetachHead/rebased/blob/1.1.24/platform/diff-impl/src/com/intellij/diff/tools/simple/SimpleDiffChangeUi.java#L145) [中缝绘制](https://github.com/DetachHead/rebased/blob/1.1.24/platform/diff-impl/src/com/intellij/diff/util/DiffDividerDrawUtil.java) [折叠区域](https://github.com/DetachHead/rebased/blob/1.1.24/platform/diff-impl/src/com/intellij/diff/tools/util/FoldingModelSupport.java#L708)
-
-Bushlark 用 CodeMirror 的 `Chunk.build` 计算显示区块，依据两份编辑器的行位置绘制中缝。新增用绿、删除用红、修改用蓝，行内差异使用更深的颜色。点击波浪折叠线可同时展开两侧对应内容。区块暂存使用 Rust 返回的 `diffId` 和 Git 区块索引。
-
-## 验证
-
-用离屏 WebKit 加载构建产物并模拟 Tauri 请求。逐项切换 45 个编辑器主题，核对英文默认值、语言即时预览、已显示错误随语言更新、取消回退和重载恢复。双栏与单列均显示所选主题和对应的折叠文案。
-
-在 macOS arm64 上用离屏 WebKit 验证九款新增界面主题。启动页和工作台均支持即时预览、取消回退和确认后重载恢复。独立 Diff 窗口的双栏与单列均应用界面主题，同时支持单独选择 Diff 主题。界面文字与背景的抽查组合达到 4.5:1。
-
-用离屏 WebKit 验证提交文件树和变更列表加载本地 SVG。场景覆盖大小写后缀、复合后缀、完整文件名、未知类型、冲突状态，以及切到浅色时更换 JSON 图标。
-
-字体验收分启动页和工作台运行。核对四个内置字重加载、中文界面字体、六组设置的作用范围、预览回退与重载恢复，以及切换字体后保留当前 diff 编辑器。
-
-使用临时 Git 仓库和 macOS 原生窗口验证工作区与历史 diff 的移出、移回、关闭与焦点恢复。独立窗口的暂存操作保留其他区块改动，历史比较按只读显示。用工作树状态命令确认独立窗口的权限边界。
-
-| 场景 | 验证结果 |
+| 位置 | 操作 |
 | --- | --- |
-| 打开目录 | 取消时保留当前视图。正常仓库显示正确摘要，空仓库显示分支与空历史，无效目录显示可理解的错误。切换时旧会话结果不会覆盖新视图。 |
-| 读取历史 | 用 `pnpm exec vitest run` 覆盖视口边界和停止追加条件。确认挂载行数最多为视口内行数加 40。发布版 `.app` 核对跨批次图线及首屏计时。 |
-| 布局和详情 | 首次打开进入中央提交记录。单击提交更新右栏，双击文件或按 Enter 打开中央历史 diff。关闭后恢复原有提交选择、滚动位置和焦点。拖动或收起两侧区域后，仍能从工具区恢复。 |
-| 引用范围 | 切换范围时重开历史。快速切换提交、文件和工作树，界面只接收与当前选择一致的响应。定位提交时图线和顺序保持连续。 |
-| 暂存 | 区块暂存后更新两侧 diff，过期结果给出重新选择的提示。用后端提供的临时仓库用例验证目录和界面行为。 |
-| Rebase 恢复 | 用 Vitest 覆盖三种状态下的按钮可用性。用发布版 `.app` 启动、退出、重开，验证冲突显示、继续和中止路径。 |
+| 左侧工具区 | 切换提交、分支、文件、贮藏、搁置、工作树和远程。重复点击活动入口折叠侧栏 |
+| 中央标签 | 查看提交记录、工作区或历史差异、逐行注释、文本与图片、控制台、比较分支、解决冲突和编辑变基计划 |
+| 右侧检查器 | 选择当前提交的文件，查看说明、哈希、时间、作者、包含该提交的分支和父提交。在需要时调用 Git 验签 |
 
-使用 `pnpm package:macos` 生成验收用 `.app` 和 DMG。在 Bushlark 运行时执行该命令，确认旧实例自动退出，标准 `.app` 与 DMG 内应用的可执行文件一致，代码签名与 SHA-256 校验通过。
+提交记录、工作区文件列表、仓库文件树和提交详情文件树使用 `uniform_list`。组标题和文件行共用可见顺序。折叠后，方向键跳过隐藏的文件。提交图的线段和节点使用 GPUI `canvas` 绘制。
 
-完整仓库样例、CLI 对照和验收条件见关联文档。 [验收场景](overview.md#实施与验收) [临时仓库用例](backend-implementation.md#可复现用例)
+## 交互规则
+
+- [提交记录](../../../src/widgets/workbench/history.rs)按每页 200 条加载。切换分支范围只改变查询条件。签出要主动使用分支菜单。双击右侧文件或按 Enter 显示历史差异。提交菜单可查看历史文件、比较两个提交或启动改写。
+- [选择与提交](../../../src/widgets/workbench/changes.rs)支持勾选和暂存区两种模式。勾选用于下一次提交，暂存与取消暂存立即操作索引。正在合并或重放提交时使用暂存区。提交消息历史保留每个仓库最近 20 条，可用 `⌃M` 查找或主动读取 `commit.template`。Git 提供合并、拣选或还原说明时仅替换没有自行修改的默认说明。
+- [更改列表](../../../src/widgets/workbench/lists.rs)的活动状态和文件归属按工作树保存。新发现的已跟踪文件改动进入活动列表，未跟踪文件默认不勾选。拖放或 `⇧⌘M` 可以重新分组。右键菜单可只勾选一个列表准备提交。手动选择后，刷新只移除已失效的选择，不再自动勾选其他改动。
+- [差异查看器](../../../src/features/workbench/diff/mod.rs)支持双栏、单列、搜索、行内比较、上下文折叠、补丁文本、独立窗口和图片对比。按 F7 或 ⇧F7 切换区块。单击、拖动行号选择具体行。整块和逐行选择由[同一个模型](../../../src/entities/selection.rs)维护。切换展示方式不会重新生成用于 Git 写入的补丁。
+- [三栏索引编辑](../../../src/features/workbench/diff/index_editor.rs)只允许修改中间一栏。保存前核对两份补丁和文件模式。保存过程中，编辑区域暂时不再接受输入。写入失败后保留草稿。关闭确认绑定编辑器实体，即使其他标签页先关闭也不会误关另一份草稿。
+- [冲突编辑器](../../../src/features/workbench/merge/mod.rs)支持按冲突块选择左侧、右侧或两者，手动编辑结果，查看基准内容，撤销并应用。变基时左右栏按 Git 阶段标明来源。二进制冲突选择文件版本，缺失一侧的删除操作需要确认。符号链接与子模块在只读的三栏中选择版本。
+- [逐行注释](../../../src/features/workbench/blame/mod.rs)支持按提交顺序或作者标色。右键行查看当时的版本或上一个版本，按 Git 提供的历史路径定位。两侧用相同的行对齐结果同步滚动。
+- [推送预览](../../../src/features/workbench/push/mod.rs)显示待推送提交，按选中提交读取文件。推送地址不同于获取地址时，预览显示全部可达提交。历史、贮藏、搁置的多文件选择器支持搜索与只勾选匹配项。
+- [按文件重写历史](../../../src/widgets/workbench/file_rewrite.rs)从提交详情的文件右键菜单进入。提取时填写新说明，移除时确认重放。拆分或移除完成后，原工作树和分支末端仍与结果一致才显示撤销按钮。
+- [变基计划](../../../src/features/workbench/rebase/mod.rs)支持拖放和键盘排序，提供 pick、reword、edit、squash、fixup 和 drop。确认前校验操作顺序，列出重写范围和丢弃数量。
+
+界面可以切换简体中文和英语，并分别配置主题、编辑器配色与字体。默认采用 IntelliJ Dark 和英语。旧版移入的资源仅保留配色、图标与字体数据，编辑区域由原生组件绘制。部分底层报错沿用 Git 的输出或核心的中文信息。
+
+## 交互验证
+
+运行环境见[验收记录](overview.md#验收记录)。从项目根目录执行 `node scripts/verify-native.mjs`。脚本启用 Kit 进程内测试驱动，启动隐藏 GPUI 窗口，向控件发送点击和快捷键，再用系统 Git 和文件内容核对。测试使用临时偏好目录与临时仓库。发布构建不启用该驱动。
+
+| 用例 | 核对结果 |
+| --- | --- |
+| 启动页与尺寸 | 用 End 滚到最后一个最近仓库，按 Enter 打开。将两页调至 880 × 580 和 1280 × 730，连续切换两轮验证各自的尺寸。输入完整路径时，优先打开精确路径，即使前缀相同的仓库排在前面 |
+| 冲突与批量暂存 | 存在未解决冲突时，即使同时有已暂存和未跟踪文件，两个批量暂存按钮都不可用 |
+| 部分提交及独立窗口 | 第二个区块从差异移入独立窗口再移回，勾选仍保留。提交后其他已暂存文件、未选区块和工作区内容保持原状 |
+| 自动刷新与草稿 | 外部新增文件后出现新行，提交说明仍在。带草稿关闭仓库会触发确认 |
+| 关联工作树恢复 | 分别重开两棵有冲突的工作树。选择重放内容并继续可完成变基，中止则恢复原分支与提交 |
+| 过期修订确认 | 确认前用外部操作改写文件。提交被拒绝，后加的内容未进入提交 |
+| 重叠选择 | 先勾选整个区块，再排除其中一行，仅剩余的选中行进入提交 |
+| 合并与拉取 | 合并进行时不提供部分提交入口。在拉取确认前切换分支，不会更新新分支 |
+| 失败与延迟保存 | 在测试仓库占用索引锁，保存失败后仍能重试。用延迟钩子模拟慢写入，待写期间不再接收新草稿或放弃编辑指令 |
+| 跨仓库提交并推送 | 用延迟钩子暂停提交，切换到另一个仓库再放行。原仓库的提交完成，另一个仓库没有推送确认，本地裸远程没有新增引用 |
+| 差异跟踪 | 工作区文件恢复为干净状态后，再写入该文件，原标签自动重新显示差异。使用 `⌃⇧→` 和 `⌃⇧←` 切换文件，独立窗口 ID 保持不变 |
+| 更改列表与模板 | 加载仅含注释的模板保留已有消息。指定列表后修改另一个已跟踪文件，提交树和索引不包含后来修改的文件 |
+| 跨仓库还原 | 切换仓库后从原差异窗口点击还原，主窗口先切回正确仓库，另一仓库同名文件保持原状 |
+
+另外通过隐藏窗口验证了按文件拆分和移除提交内容、撤销、批量快进分支、附注标签删除与恢复、仓库级身份配置、主线父提交的选择、主动读取提交说明模板、SSH 测试密钥签名与验签、更改列表重开、按文件恢复贮藏、图片两侧与叠加预览、行历史、分支差异、主题切换和超出首屏的文件选择。以上额外场景未全部纳入脚本。

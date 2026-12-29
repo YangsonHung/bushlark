@@ -1,105 +1,73 @@
 # Bushlark 技术架构
 
-Bushlark 采用 **Tauri 2、React 19、Rust 核心和系统 Git**，在 Apple Silicon Mac 上以 `.app` 分发。应用从工作树读取提交图与文件变更，并通过 Git 执行区块暂存和交互式 rebase 恢复。 [技术选型分析](ANALYSIS.md)
+Bushlark 是原生 macOS Git 客户端。根包 `bushlark` 负责窗口、交互、后台任务和本地偏好。`crates/bushlark-core` 负责仓库会话、Git 协议、图布局和写入校验。两者直接交换 Rust 类型。[技术选型分析](ANALYSIS.md)
 
-## 桌面框架
+## 工具链
 
-Tauri 2 在 macOS 上使用系统 WKWebView，Vite 构建的静态资源随 `.app` 分发。React 通过 Tauri 命令从 Rust 批量读取图数据和工作树状态。提交图首屏分别测量 Git 读取、Rust 布局和 IPC 到界面绘制的耗时。 [Tauri 进程模型](https://v2.tauri.app/concept/process-model/) [Tauri 命令](https://v2.tauri.app/develop/calling-rust/#returning-data)
-
-GPUI 提供 Rust 界面、GPU 绘制和 `uniform_list` 定高虚拟列表，能直接使用核心的图数据。评估时固定依赖版本，验证文本选择、diff 编辑和三方冲突交互。若 Tauri 在批量传输和虚拟列表生效后仍因 IPC 或绘制超时，用同一份 Rust 图数据做 GPUI 对照。 [GPUI README](https://github.com/zed-industries/zed/blob/main/crates/gpui/README.md) [GPUI `uniform_list`](https://docs.rs/gpui/latest/gpui/fn.uniform_list.html)
-
-## 工具链与依赖版本
-
-工具链与依赖版本以配置、清单和锁文件为准。
-
-| 技术 | 版本 | 用途 |
-| --- | --- | --- |
-| Rust 工具链 | 本机默认版本 | 编译 Rust 核心和桌面应用。 |
-| Tauri | `tauri`、`@tauri-apps/api`、`@tauri-apps/cli` 均为 `2.13.0`，`tauri-build` 为 `2.8.0` | 桌面壳、Rust 命令桥接和 `.app` 打包。 [Tauri 发布记录](https://github.com/tauri-apps/tauri/releases/tag/tauri-v2.13.0) |
-| Tauri Dialog | `tauri-plugin-dialog` 和 `@tauri-apps/plugin-dialog` 均为 `2.8.4` | 原生目录选择。macOS 构建关闭插件默认 GTK 功能，以解决 Cargo 的 GTK 依赖冲突。 |
-| React | `react` 和 `react-dom` 均为 `19.3.1` | 在 WKWebView 中渲染界面。 [React 包](https://registry.npmjs.org/react/19.3.1) |
-| TypeScript | `7.0.2` | 前端和 Tauri 命令数据类型。 [Vite React 官方模板](https://github.com/vitejs/vite/blob/v8.4.0/packages/create-vite/template-react-ts/package.json) |
-| Vite | `8.4.0`，`@vitejs/plugin-react` 为 `6.3.0` | 构建 React 前端静态资源。 [Vite 包](https://registry.npmjs.org/vite/8.4.0) |
-| Vitest | `5.1.2` | 测试前端逻辑。 [Vitest 包](https://registry.npmjs.org/vitest/5.1.2) |
-| Node.js 和 pnpm | Node.js `24.22.3` LTS，pnpm `12.23.0` | 管理前端依赖并运行构建和测试。 [Node.js 发布公告](https://nodejs.org/en/blog/release/v24.22.3) [pnpm 包](https://registry.npmjs.org/pnpm/12.23.0) |
-| 界面组件 | `radix-ui` `1.8.1`，`react-resizable-panels` `4.27.0` | 确认对话框与可拖动分栏。样式由项目内的界面组件维护。 [Radix 包](https://registry.npmjs.org/radix-ui/1.8.1) [分栏组件](https://registry.npmjs.org/react-resizable-panels/4.27.0) |
-| CodeMirror 6 | `@codemirror/merge` `6.13.0`、`@codemirror/state` `6.7.6`、`@codemirror/view` `6.44.2` | 在 diff 标签页显示左右并排或单列的只读比较。 [CodeMirror Merge](https://codemirror.net/docs/ref/#merge) |
-| CodeMirror 语言支持 | `@codemirror/language` `6.13.1`、`@codemirror/language-data` `6.5.2` | 按文件名匹配语言，按需加载本地解析器。语法颜色由当前 CodeMirror 主题提供。 [CodeMirror 语言目录](https://github.com/codemirror/language-data) |
-| CodeMirror 主题 | `@uiw/codemirror-themes-all` `4.25.12`、`@lezer/highlight` `1.2.5` | 文本 Diff 可单独选择 45 款 UIW 主题。跟随界面时，配套的 UIW 主题沿用现有定义，其余配色从界面颜色变量生成。Lezer 标签用于设置语法颜色。 [UIW 主题集](https://github.com/uiwjs/react-codemirror) [Lezer 高亮](https://github.com/lezer-parser/highlight) |
-| 文件图标 | `@vscode-icons/vscode-icons-api` `1.0.4` | 提交文件树与工作区变更列表共用文件名映射和本地图标。 [vscode-icons API](https://github.com/vscode-icons/vscode-icons-api) |
-| 字体 | Inter `3.019` 与 JetBrains Mono `2.304` | 英文界面与代码的内置字体。设置中心为各区域保存字体偏好。 [Inter 许可证](../../src-tauri/licenses/inter.txt) [JetBrains Mono 许可证](../../src-tauri/licenses/jetbrains-mono.txt) |
-| Tailwind CSS | `tailwindcss` 和 `@tailwindcss/vite` 均为 `4.3.5` | 定义界面样式。 [Tailwind CSS 包](https://registry.npmjs.org/tailwindcss/4.3.5) |
-
-本机验收环境为 macOS `26.6.2`（`arm64`），`/usr/bin/git` 为 Apple Git `2.50.1`（Apple Git-155）。WKWebView 随系统提供，Tailwind CSS 4 要求 Safari 16.4 对应的 WebKit 或更新版本。 [Tailwind CSS 兼容性](https://tailwindcss.com/docs/compatibility)
-
-`rust-toolchain.toml` 仅指定最小安装配置和 `rustfmt` 组件。`.nvmrc` 和 `package.json` 指定 Node.js 和 pnpm 版本。
-
-## 模块与数据流
-
-```mermaid
-flowchart LR
-    ui["React 19 / WKWebView"] -->|"invoke"| shell["Tauri 2"]
-    shell --> core["Rust 核心"]
-    core -->|"git -C"| git["系统 Git"]
-    git --> tree["当前工作树"]
-```
-
-| 模块 | 职责 |
+| 依赖 | 用途 |
 | --- | --- |
-| `src/` | React 渲染提交图、提交详情、工作树变更、diff 标签页和 rebase 控件。维护历史范围、视口和文件选择。 |
-| `src-tauri/` | 打开目录、接收异步 `invoke` 命令、运行后台任务并返回结构化结果。 |
-| `crates/bushlark-core` | 确定工作树根目录，构造 Git 参数、解析输出、计算提交图布局、校验暂存补丁并读取 rebase 状态。 |
-| 系统 Git | 维护 `HEAD`、暂存区、工作区文件和当前 worktree 的 rebase 状态。 |
+| Rust 2024、Cargo resolver 3 | 版本随本机默认工具链，安装要求见 [rust-toolchain.toml](../../rust-toolchain.toml) |
+| [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.2.0 | 使用 `gpui-pre`、`component`、`assets`、`syntect`。组件包含输入、菜单、分栏、命令面板和差异查看器 |
+| [GPUI](https://github.com/zed-industries/gpui) 0.3.0 | Kit 锁定并重新导出官方 GPUI。macOS 后端用 AppKit 和 Metal，支持运行时着色器编译 |
+| `notify`、`async-channel` | 接收工作树和 Git 目录事件，合并连续通知 |
+| `chrono`、`serde_json` | 本地时区显示、偏好和内置主题资源 |
+| `similar`、`tempfile` | 将编辑器选区映射到已提交行，在原目录写入编辑结果，为历史拆分提供隔离索引 |
+| `icu_normalizer` | 比较本地和目标路径前执行 Unicode NFC 规范化，识别 macOS 同名路径 |
+| `/usr/bin/git` | 执行读写命令，保留 Git 对凭据、签名、钩子和操作恢复的支持 |
+| Node.js | 用标准库运行分层检查、原生回归驱动和发布打包脚本 |
 
-Rust 通过 `git rev-parse --show-toplevel` 确定工作树根目录，后续用 `git -C` 执行命令。写入绑定操作发起时的工作树，同一工作树内的应用写操作串行执行。操作结束后从 Git 重读状态，界面采用当前工作树的最新结果。 [Git `rev-parse`](https://git-scm.com/docs/git-rev-parse)
+版本以 [Cargo.toml](../../Cargo.toml)、[核心清单](../../crates/bushlark-core/Cargo.toml) 和 [Cargo.lock](../../Cargo.lock) 为准。运行和构建应用无需前端开发服务、JavaScript 运行时或浏览器。Node.js 的版本记录在 [`.nvmrc`](../../.nvmrc)。
 
 ## 前端分层
 
-`src/` 使用 Feature-Sliced Design（FSD）。依赖从 `app`、`pages`、`widgets`、`features`、`entities` 向下到 `shared`，上层可引用任意下层。
+原生界面沿用 FSD 的分层和业务切片。跨层使用 `crate::` 路径，切片以 `mod.rs` 暴露入口。下层通过 GPUI 事件通知装配层。[前端协作规则](../../src/AGENTS.md)
 
-| 层 | 职责 |
+| 目录 | 职责 |
 | --- | --- |
-| `app` | React 入口、应用窗口状态、主题上下文和全局样式。 |
-| `pages` | 仓库启动页和工作台页面装配。 |
-| `widgets/workbench` | 工作台分栏、标签页、文件选择和跨能力协调。 |
-| `features` | 设置中心，以及 `workbench` 下的 `history`、`worktree` 和 `diff` 能力。 |
-| `entities` | 工作树会话、最近仓库、提交选择和文件行等可跨能力使用的模型与显示组件。 |
-| `shared` | 类型化 Tauri 请求、主题偏好、应用配置和基础按钮。 |
+| `src/app` | 初始化 Kit、图标、字体、主题、菜单和主窗口 |
+| `src/pages` | 启动页、目录选择、仓库标签和关闭确认 |
+| `src/widgets/workbench` | 组合工作台、管理各仓库请求、执行操作、处理子视图事件 |
+| `src/features/workbench` | 历史、分支对比、推送预览、逐行注释、文件树、变更分组、差异、索引编辑、冲突编辑和变基计划 |
+| `src/features/settings` | 预览外观、字体、语言和 Git 选项，应用或取消草稿 |
+| `src/entities` | 文件树、文件图标、按行选择和文件系统观察 |
+| `src/shared` | 通用控件、主题、偏好、快捷键与原生菜单项 |
+| `resources/` | 应用图标、字体、文件图标映射、主题和第三方许可 |
 
-前端内部使用 `@/` 导入，同层不同切片互相独立。跨切片使用 `index.ts`，工作台能力各自提供入口。CodeMirror 仅在文本 diff 打开后加载。用 `pnpm check:boundaries` 检查顶层目录、TypeScript 模块的导入方向和切片入口。 [前端协作规则](../../src/AGENTS.md)
+`node scripts/check-fsd-boundaries.mjs` 检查原生目录和显式 `crate::` 导入。Rust 模块可见性控制私有实现的访问。
 
-## 桌面界面
+## 状态归属
 
-启动页从本地记录加载最近仓库，也可调用系统 Git 新建或克隆仓库。工作台左侧可在分支树与变更之间切换，中央默认打开提交记录，右侧显示所选提交的文件树与详情。双击文件或按 Enter 在中央打开 diff。rebase 进行中时，顶部显示冲突状态和恢复入口。 [Rebased 布局迭代](../features/2026-11-30-MacOSClient/overview.md#rebased-布局迭代)
+```mermaid
+flowchart LR
+    Window["GPUI 窗口"] --> Workspace["Workspace"]
+    Workspace --> Workbench["每棵工作树一个 Workbench"]
+    Workbench --> Session["Arc&lt;WorktreeSession&gt;"]
+    Workbench --> Views["历史、差异和编辑器实体"]
+    Session --> Git["SystemGit"]
+    Git --> Disk["HEAD、索引、工作区和操作目录"]
+    Disk --> Notify["文件系统事件"]
+    Notify --> Workbench
+```
 
-按钮使用项目内的样式组件，确认框使用 Radix UI，分栏使用 `react-resizable-panels`。React 用 Rust 返回的提交 ID、父提交 ID 和线段位置渲染提交图。文本 diff 默认使用 CodeMirror 的左右并排视图，也可切成单列。区块暂存使用 Rust 为 Git 补丁生成的区块标识。应用名称、图标和界面独立设计。 [CodeMirror Merge](https://codemirror.net/docs/ref/#merge)
+`Workspace` 根据 Git 返回的工作树根目录复用已打开的仓库。每个 `Workbench` 拥有自己的历史范围、选中项、提交说明、待提交行、标签和写入状态。关联工作树保留独立索引和操作目录，共用同一 Git 公共目录的应用内写锁。
 
-设置中心由应用根组件挂载，启动页和工作台共用一个入口。根组件用设置草稿预览主题、语言和各区域字体，应用时一起保存。CSS 变量控制工作区配色与字体，Tauri 同步原生窗口的明暗外观，CodeMirror 通过 `Compartment` 应用编辑器主题。 [Tauri 窗口主题](https://v2.tauri.app/reference/javascript/api/namespacewindow/#settheme)
+同步 Git 工作在 GPUI 后台执行器中运行。主线程通过弱实体句柄接收结果。写入开始和结束时切换请求代次。历史首批查询和翻页串行，筛选变化时用最新参数重新开始。提交详情还要匹配历史 ID 与提交 ID。独立窗口和标签页使用同一差异实体。独立窗口发起写入前先激活来源工作树。编辑器保存期间停止接收编辑，写入或关闭操作用实体 ID 定位目标。
 
-Diff 默认打开在工作台标签页。独立 Diff 窗口由 Tauri 按需创建并复用，使用与标签页相同的查看器。工作台保有当前工作树会话及比较数据，独立窗口通过定向事件接收比较内容，并将视图切换、移动和区块暂存操作交回工作台。
+Git 状态是界面显示的依据。目录变更和窗口重新激活都会触发刷新。写入出错也要重新读取状态，因为 Git 可能已进入冲突、更新引用或完成提交。显式提交后再推送时，只有发起仓库仍处于活动状态才打开推送预览。
+
+偏好、近期仓库、书签、更改列表和最近提交说明写入 `~/Library/Application Support/com.yangsonhung.bushlark/settings.json`。旧网页存储不自动导入。用户主动搁置的补丁位于当前工作树 Git 目录的 `bushlark-shelves/`。
 
 ## Git 工作流
 
-### 提交图
+- **提交图。** `git log` 固定起点，按 NUL 分隔字段，普通历史每批读取 200 条，按需续读到结束。图布局保留尚未遇到的父节点所在列。筛选结果在后台确定可见提交集合，避免把线段连接到已过滤的父节点。按路径查询时，详情另取真实父提交。根提交与空树比较，合并提交使用第一父提交。
+- **暂存与部分提交。** `git status --porcelain=v2 -z` 区分索引和工作区。选取行或区块时保存来源和对应补丁。提交前比对真实状态、计划和树对象，按勾选项生成临时索引。未选中的工作区内容和已暂存内容分别保留。提交成功后若同步真实索引失败，返回 `commit_needs_review`，停止后续推送。
+- **历史重写。** 线性计划固定完整的提交列表，Git 生成的待办序列必须匹配原列表。变基命令和改写说明分开传递。继续、跳过、中止和重置在锁内重查操作状态。文件内容、索引或计划改变时拒绝过期确认。按文件拆分在临时索引里核对文件树，重建提交后用原对象 ID 约束引用更新。从提交中移除文件则由 Git 变基重放后续提交。
+- **远程与工作树。** 分支推送固定源对象 ID、目标、远程地址及本地已知目标版本。强制推送使用显式租约，保护 `main` 和 `master`。推送预览按原始提交对象加载文件。拉取先获取再集成。批量快进按上游去重，多仓库获取按公共目录去重。移除关联工作树前检查未跟踪、忽略文件、未结束的 Git 操作与搁置记录。
 
-打开工作树时固定 `HEAD` 的完整提交 ID。用户也可选择本地分支、远程跟踪分支或标签作为只读历史范围。每个范围用一个后台 `git log --topo-order` 进程读取可达历史，最多 1,000 条。Rust 以 NUL 分隔解析提交 ID、父提交 ID、摘要、作者和提交时间。读满 200 条或遇到 EOF 时返回首批，滚动接近末尾时接读下一批。 [Git `log`](https://git-scm.com/docs/git-log)
+完整范围和测试约束见[客户端验收](../features/2026-11-30-MacOSClient/overview.md)及[核心实现](../features/2026-11-30-MacOSClient/backend-implementation.md)。
 
-Rust 在批次间保留尚未显示的父提交所在列。React 只挂载视口及上下各至多 20 行。图加载独立于文件状态扫描和提交详情。提交详情与历史 diff 绑定到当前历史会话，使用第一父提交作为比较基准，根提交与空树比较。 [只读接口](../features/2026-11-30-MacOSClient/backend-implementation.md#布局迭代的只读接口)
+## 构建与分发
 
-### 区块暂存
+`cargo build --locked --release` 生成应用二进制。仅在调试验收时启用 `driver`，使用 GPUI Kit 进程内输入和 Metal 截图，分发包不启用该特性。
 
-`git status --porcelain=v2 -z` 提供文件状态。已暂存 diff 比较 `HEAD` 与暂存区，未暂存 diff 比较暂存区与工作区。对两侧文件模式一致的已跟踪普通文本文件，可按单个 `@@` 区块暂存。 [Git `status`](https://git-scm.com/docs/git-status#_porcelain_format_version_2)
-
-点击**暂存区块**后，Rust 重读该文件的未暂存 diff。内容变化时刷新视图并等待重新选择。内容一致时，从原始补丁保留文件头和所选区块的字节，用 `git apply --cached --check --whitespace=nowarn -` 校验，再用 `git apply --cached --whitespace=nowarn -` 更新暂存区。两条命令都从标准输入读取同一补丁。命令失败时显示 Git 错误。操作后刷新两侧 diff。 [Git `apply`](https://git-scm.com/docs/git-apply)
-
-### 交互式 rebase 恢复
-
-交互式 rebase 由用户在终端发起。打开或刷新工作树时，Rust 用 `git rev-parse --path-format=absolute --git-path rebase-merge` 定位该工作树的 merge backend rebase 目录。目录存在时，用 Git 状态中的 `u` 条目识别冲突。普通工作树和 linked worktree 都从 Git 的磁盘状态恢复入口。 [Git `worktree`](https://git-scm.com/docs/git-worktree#_details) [Git rebase 状态路径](https://github.com/git/git/blob/v2.50.1/builtin/rebase.c)
-
-用户可在外部编辑器解决冲突，再用终端暂存解决结果。刷新后点击**继续 rebase**，Rust 使用 `GIT_EDITOR=/usr/bin/true` 执行 `git rebase --continue`，沿用 Git 准备的提交说明。确认**中止 rebase**后执行 `git rebase --abort`。命令结束后重读 `HEAD` 和工作树状态，后续冲突也由 Git 状态驱动界面。 [Git `rebase`](https://git-scm.com/docs/git-rebase)
-
-## 构建与验收
-
-使用 `pnpm package:macos` 生成 macOS 验收包。打包从锁定的 Apple 芯片 Cargo 依赖图生成 Rust 第三方声明，并附上适用 MPL 的依赖源码。项目许可证、前端依赖声明、字体许可证及 Rust 声明均位于应用包的 `Contents/Resources/licenses/`。界面以发布版 `.app` 验收，Git 写入用临时仓库复验。 [构建安装包](../../README.zh-CN.md#构建安装包) [实施与验收](../features/2026-11-30-MacOSClient/overview.md#实施与验收)
-
-Cargo 发行包省略许可文件时，按 crate 名称与锁定版本查询补充声明。objc2 系列使用对应提交的上游许可说明和 MIT 正文，`alloc-stdlib` 使用对应提交的 BSD 声明。来自 registry 的 MPL 源码使用原始归档，并按 `Cargo.lock` 核对 SHA-256。 [版本映射](../../src-tauri/licenses/rust-license-overrides.json) [objc2 源码许可](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md) [alloc-stdlib 源码许可](https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE)
+`node scripts/package-macos.mjs` 组装 `target/macos/Bushlark.app`，生成 Info.plist，检查架构、临时签名和启动首帧，再生成 DMG、校验和与本地 cask。打包工具按锁定的 macOS 依赖图生成许可正文，校验适用 MPL 的源码归档。缺失的许可文件通过[版本映射](../../resources/licenses/rust-license-overrides.json)定位。详见[安装包说明](../../README.zh-CN.md#构建安装包)。

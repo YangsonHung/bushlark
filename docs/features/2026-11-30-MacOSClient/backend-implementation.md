@@ -1,185 +1,57 @@
-# Bushlark macOS 客户端后端实施
+# Rust 核心与系统 Git
 
-后端由 `src-tauri/` 的本地命令适配层和 `crates/bushlark-core/` 的 Rust 核心组成。Git 提供工作树、引用、暂存区和 rebase 状态。命令标识、请求、响应及错误码以总览为准。 [Tauri 调用契约](overview.md#tauri-调用契约)
+[客户端总览](overview.md) / [原生界面](frontend-implementation.md) / [技术架构](../../architecture/ARCHITECTURE.md)
 
-## 模块与数据模型
+## 数据与并发
 
-Cargo 工作区包含 `src-tauri/` 和 `crates/bushlark-core/`，通过 `Cargo.lock` 锁定依赖版本。Tauri 命令在后台任务运行阻塞调用，经构造参数把 `SystemGit` 注入核心用例。依赖组合通过发布版 `.app` 打包验证。 [工具链与依赖版本](../../architecture/ARCHITECTURE.md#工具链与依赖版本)
+[WorktreeSession](../../../crates/bushlark-core/src/lib.rs) 绑定 Git 返回的根路径与会话 ID。`HeadState` 分别表示本地分支、分离的 HEAD 和未产生首个提交的分支。`WorktreeSnapshot` 保存 HEAD、文件状态和变基状态。[状态解析](../../../crates/bushlark-core/src/status.rs)使用 `status --porcelain=v2 -z` 和原始路径，界面的路径字符串用于展示。
 
-| 对象 | 职责 |
+[SystemGit](../../../crates/bushlark-core/src/git.rs) 通过参数数组调用 `/usr/bin/git`，输入内容走标准输入。工作树和索引相关的环境变量不会从启动应用的终端继承。只读状态查询禁止可选索引锁。克隆和初始化子模块时禁用仓库钩子。普通写入保留 Git 的配置，网络操作依赖非交互式凭据助手或可用的 SSH 环境。
+
+每个会话单独维护历史进程和差异预览。对同一 Git 公共目录的写入在应用内串行。外部工具仍可操作仓库，因此涉及确认的命令在写入前重新读取其依赖的 Git 状态。写入完成或失败后都更新当前工作树的状态。
+
+## 读取路径
+
+| 模块 | 行为 |
 | --- | --- |
-| `GitRunner`、`SystemGit` | `GitRunner::run(request)` 提供退出状态与输出字节，历史阶段增加流式读取。`SystemGit` 使用 `/usr/bin/git` 和参数列表执行命令，仓库操作用 `git -C <工作树>` 指定根目录。 |
-| `Worktree`、`WorktreeSession` | `Worktree` 保存验证后的工作树根目录。Tauri 会话分配 `worktreeId`，绑定历史和 diff 的生命周期。 |
-| `OpenWorktree` | 编排 Git 版本、工作树根路径与 `HeadState` 的读取。 |
-| `HistorySession`、`HistoryReader`、`GraphLayout` | 会话绑定起始 OID 并分批返回。读取对象持有 Git 子进程，布局对象持有各列对应的待处理父提交。 |
-| `WorktreeStatusReader` | 解析 `git status --porcelain=v2 -z`，保持暂存区、工作区和未合并条目的独立状态。暂存与 rebase 共用读取结果。 |
-| `DiffSnapshot`、`StageHunk` | 快照保存会话、文件路径、原始补丁和区块范围。暂存用例负责重读、比较、校验、写入和刷新。 |
-| `RebaseRecovery` | 检查该工作树的 rebase 目录和冲突条目，调用 Git 继续或中止，并重读最新状态。 |
+| [history](../../../crates/bushlark-core/src/history.rs) | 历史会话固定提交起点并持续分页。按需选用拓扑顺序、日期顺序、第一父提交和条件筛选。跨页保留父节点所在列 |
+| [commit](../../../crates/bushlark-core/src/commit.rs) | 根据历史 ID 和提交 ID 读取说明、真实父提交与文件。以 `diff-tree -r -M --raw -z` 识别状态和重命名 |
+| [inspect](../../../crates/bushlark-core/src/inspect.rs) | 查询作者与提交者、包含分支、签名、文件树、逐行注释、工作区和历史文件内容。[逐行注释](../../../crates/bushlark-core/src/inspect/blame.rs)解析 Git 的引号与转义路径。由当前行选区映射到 HEAD，避免 `git log -L` 使用超出文件范围的行号 |
+| [diff](../../../crates/bushlark-core/src/diff.rs)、[documents](../../../crates/bushlark-core/src/documents.rs) | 分开提供 HEAD 到索引、索引到工作树的实际补丁，以及可用的完整文本。区块索引始终指向 Git 原始补丁 |
+| [operations](../../../crates/bushlark-core/src/operations.rs) | 读取分支、工作树、远程、上游状态、贮藏和推送预览。远程地址的凭据不显示在界面中 |
 
-Git 的引用、暂存区、文件和 rebase 目录是持久数据。工作树、历史读取及 diff 快照是应用进程中的数据。文件路径在核心保留 Git 的原始字节，从会话映射到 `fileId`；Tauri 回传相对显示路径。OID 保留 Git 返回的完整字符串。
+[仓库身份设置](../../../crates/bushlark-core/src/identity.rs)只读写本地 Git 配置中的姓名、邮箱、签名格式、签名密钥标识与签名开关。应用不扫描用户密钥目录。保存前重新读取原值，拒绝覆盖已改变的设置。每个键通过单独的 `git config --local` 命令更新，后续命令失败时报告已经保存的键。
 
-```mermaid
-classDiagram
-    class GitRunner {
-        <<interface>>
-    }
-    class HistoryReader {
-        <<interface>>
-    }
-    GitRunner <|.. SystemGit
-    SystemGit ..> HistoryReader : starts
-    OpenWorktree --> GitRunner
-    OpenWorktree ..> Worktree
-    WorktreeSession *-- Worktree
-    HistorySession *-- HistoryReader
-    HistorySession *-- GraphLayout
-    WorktreeStatusReader --> GitRunner
-    StageHunk --> GitRunner
-    StageHunk ..> DiffSnapshot
-    StageHunk --> WorktreeStatusReader
-    RebaseRecovery --> GitRunner
-    RebaseRecovery --> WorktreeStatusReader
-```
+## 提交和部分暂存
 
-## 命令与校验
+[record](../../../crates/bushlark-core/src/record.rs) 接收四种提交来源。
 
-Tauri 注册总览所列的本地命令，并将调用限制在主窗口的能力范围内。解析和校验请求后，用当前会话的工作树调用核心，返回 camelCase 数据结构。处理工作树内的写入时串行执行，执行前校验会话标识及当前状态。动作开始时绑定对应工作树，写入完成后重新读取受影响的状态。
-
-| 命令 | 数据来源与边界 |
+| 来源 | 内容 |
 | --- | --- |
-| `open_worktree` | 打开目录时用 `/usr/bin/git --version` 检查 Git。用 `git rev-parse --show-toplevel` 验证目录，再组合 `git symbolic-ref --quiet --short HEAD` 和 `git rev-parse --verify --quiet 'HEAD^{commit}'` 的结果识别 attached、detached 和 unborn。有效的新工作树创建会话，普通目录和 bare 仓库返回 `not_worktree`。 |
-| `init_worktree`、`clone_worktree` | 用系统 Git 在所选目标目录创建仓库，再打开工作树。克隆使用常见 Git 协议，目标目录须为空或尚未创建。 |
-| `close_worktree` | 用当前 `worktreeId` 结束指定工作树会话，并回收历史进程。 |
-| `read_history_page` | 首批固定当前 `HEAD` 或所选分支、标签指向的提交，并生成 `historyId`。切换范围或工作树时回收旧进程。`HEAD` 变化会使默认范围的旧会话失效。首批读取独立于文件扫描。 |
-| `read_status` | 从 Git 读取两侧状态、`HEAD` 和 rebase 状态，构造 `WorktreeSnapshot`。 |
-| `read_diff` | 将有效 `fileId` 解析为当前工作树内的路径，读取两侧 diff。已跟踪、两侧模式一致且没有冲突的普通文本有可选区块时，保存 `DiffSnapshot` 并返回相应标识。 |
-| `stage_hunk` | 校验 `diffId` 和区块索引。当前快照与磁盘 diff 不一致时返回 `stale_diff` 及更新后的状态与 diff。写入失败时重新读取状态并附错误。 |
-| `rebase_action` | 读当前 rebase 状态，再校验动作。结束后重读 `HEAD`、文件状态及 rebase 目录。继续后出现下一处冲突返回 `conflicted`。 |
-| `record_history_timing` | 校验现行工作树与历史会话，记录对应请求的首屏耗时。接收有限且非负的数值，每次首屏只记录一次。 |
+| `Index` | 整个真实暂存区 |
+| `Selected` | 勾选的文件。一个文件两侧都有变化时，取其暂存版本 |
+| `Partial` | 完整文件与从指定补丁侧选取的区块和行 |
+| `MessageOnly` | 修订最近一次的消息，不带入其他已暂存的文件 |
 
-校验失败按总览返回稳定错误码。符号 `HEAD` 指向尚未建立的分支时识别为 `unborn`。读取失败时转成 `CommandError`，Git 退出状态可用时随错误返回。`git apply --cached` 和 rebase 的实际结果以 Git 返回及后续状态为准。写入后的状态读取也失败时，提示刷新核对结果。
+`prepare_commit` 绑定所选文件、原始 HEAD、当前 Git 操作、索引树和计划提交的树。按选择生成临时索引并执行启用的[提交检查](../../../crates/bushlark-core/src/record/checks.rs)。`commit_prepared` 在写入前重建并核对计划。对未选中的文件不执行整仓重置。部分提交结束后把需要同步的变更写回真实索引。若提交已生成但索引同步失败，返回 `commit_needs_review`。此时须先核对实际提交和暂存区，不自动重试提交或发起推送。
 
-## 布局迭代的只读接口
+[selection](../../../crates/bushlark-core/src/selection.rs) 将原始 Git 区块转换为只包含选定行的补丁。先检查补丁可应用，再执行暂存、取消暂存或还原工作区内容。三栏索引编辑核对两侧补丁和模式，以 `hash-object` 写入对象，通过 `update-index --index-info -z` 更新所选索引项。该操作不会保存工作区文件。
 
-`src-tauri/` 校验工作树会话并调度后台任务，`crates/bushlark-core/` 复用 `GitRunner`、历史会话和路径字节处理，读取提交详情和本地分支范围。区块暂存、工作树刷新和 rebase 操作沿用现有接口。 [接口约定](overview.md#布局迭代的接口)
+## 操作与恢复
 
-- **提交行元信息。** 在原来的拓扑日志中把格式扩展为 `%H%x00%P%x00%s%x00%an%x00%ct`，与提交 ID、父提交和摘要一起解析作者与提交时间。每批仍至多 200 条，布局及总数上限沿用现有历史会话。
-- **提交详情。** `read_commit_details` 校验 `worktreeId`、`historyId` 及已返回的提交 OID，再读取完整提交消息和文件变化。常规与合并提交用第一父提交作为 `baseOid`，由 `git diff-tree --no-commit-id -r -M --raw --no-abbrev -z` 读取文件状态、模式和两侧 blob OID。根提交用 `--root` 读取相对空树的变化。重命名记录保存旧、新路径，给同一次详情分配文件标识。 [Git `diff-tree`](https://git-scm.com/docs/git-diff-tree)
-- **历史 diff。** `read_commit_diff` 校验历史、提交与文件标识，复用详情使用的比较基准。普通提交用 `git diff` 比较基准与提交，根提交用 `git show --format= --root`。Git 按原始字节精确匹配完整文件路径，重命名读取旧、新两侧。文本比较另外用 `git cat-file blob` 读取两侧对象，缺失的一侧为空文本。
-- **分支与标签范围。** `read_history_refs` 枚举本地分支、远程跟踪分支和标签，并返回引用指向的提交。首批用所选引用的 OID 固定起点，后续由 `historyId` 继续原范围。 [Git `for-each-ref`](https://git-scm.com/docs/git-for-each-ref)
-- **日志筛选。** 首批可组合作者、日期和路径。作者匹配忽略大小写，作者和路径按字面匹配，日期包含起止时间。过滤图线只连接可见提交，路径筛选后的详情和 diff 读取真实父提交。
+- [integration](../../../crates/bushlark-core/src/integration.rs) 读取当前工作树对应的 Git 操作目录。继续、跳过与中止前重新核对操作类型、位置、索引、相关文件内容和待办序列。重置支持 soft、mixed、hard 与 keep。通过 `--onto` 更换基底时，重放范围由上游决定，受保护历史的判断以实际新基底为准。遇到合并提交，拣选和还原先核对所选主线父提交的对象 ID。[路径检查](../../../crates/bushlark-core/src/integration/paths.rs)覆盖重置、重放、外部变基的标签和根提交，避免覆盖被忽略文件。
+- [rewrite](../../../crates/bushlark-core/src/integration/rewrite.rs) 为线性变基固定提交列表。Git 生成的原始计划与预览一致后，才应用新的顺序和动作。变基说明与执行命令分开传递。
+- [按文件拆分与移除](../../../crates/bushlark-core/src/integration/rewrite/files.rs)在临时索引中反向应用选中的文件，再正向应用并核对原始树。拆分保留作者信息，以原始对象核对补丁和末端文件树。移除要求没有已跟踪文件的本地修改，经 `git rebase --onto` 重放后续提交。使用 `git commit-tree` 时显式遵循签名配置，跳过常规提交钩子。撤销前检查当前分支、新末端、已发布范围和操作状态。目标路径检查与实际写入均读取原始 Git 对象。对照忽略文件时使用相同的 Unicode 规范化和大小写处理。
+- [conflict](../../../crates/bushlark-core/src/integration/conflict.rs) 读取基准、阶段 2 和阶段 3，确认前重新核对冲突。变基时阶段 2 是上游和已重放内容，阶段 3 是正在重放的提交。选中不存在的一侧意味着删除。符号链接取链接目标字节。子模块按 `160000` 模式写入父仓库索引，跳过嵌套仓库签出。
+- [分支批量更新](../../../crates/bushlark-core/src/operations/branches.rs)按远程获取，跳过无法快进的分支和关联工作树正在使用的分支。拉取先获取再集成。切换或合并保护本地忽略文件。强制推送使用绑定目标版本的显式租约，并保护 main 与 master。[远程删除](../../../crates/bushlark-core/src/operations/refs.rs)将租约绑定到完整对象。附注标签使用标签对象 ID。远程分支通过配置的抓取规则定位，映射不唯一时拒绝删除。推送预览禁用本地替换对象。
+- [discovery](../../../crates/bushlark-core/src/discovery.rs) 处理浅仓库、子模块和嵌套仓库查找。移除工作树时，检查锁、未提交状态、忽略文件、进行中操作和未恢复的搁置记录。
+- [shelf](../../../crates/bushlark-core/src/shelf.rs) 将用户主动搁置的普通文本补丁保存在当前工作树 Git 目录的 `bushlark-shelves/`。恢复时校验原始版本，防止补丁落到另一处相似文本。[按文件恢复](../../../crates/bushlark-core/src/stored.rs)使用 Git 返回的 NUL 分隔文件名，对照补丁边界提取选中内容。按文件应用会保留原记录。历史提交支持正向与反向选择，重命名同时检查原路径和目标路径。
 
-历史查看从读取到渲染都使用当前会话与固定比较基准。提交详情标识失效时返回 `stale_history` 或 `stale_selection`。统计首屏时只调度默认 `HEAD` 的历史首批和原有工作树状态，分支列表、提交详情由用户交互触发。
+## 验收方法
 
-## 提交图读取与布局
+环境见[客户端验收](overview.md#验收记录)。从根目录运行 `cargo test --locked --release -p bushlark-core`。临时仓库由[测试入口](../../../crates/bushlark-core/tests/prototype.rs)创建。独立场景在[工作流测试](../../../crates/bushlark-core/tests/operations/)中。
 
-`$REPO` 为工作树根目录，`$HEAD_OID` 是历史会话开始时解析到的完整提交 ID。启动一个 Git 进程，按 NUL 分隔解析提交、父提交列表、摘要、作者及提交时间。 [Git `log`](https://git-scm.com/docs/git-log)
-
-```sh
-/usr/bin/git --no-pager -C "$REPO" log --topo-order --max-count=1000 \
-    --no-color --no-notes --no-decorate --no-show-signature \
-    -z --format='%H%x00%P%x00%s%x00%an%x00%ct' "$HEAD_OID" --
-```
-
-读满 200 条或到达 EOF 即返回一批。提前到达 EOF 或累计达到 1,000 条时设置 `exhausted`。`GraphLayout` 在各行保留未显示的父提交所在列。当前行使用已有对应列或空列，连接各父提交的列并向下一行延续。跨批次复用同一布局对象，返回每行节点列和线段端点。批大小和历史上限在历史模块中定义。
-
-```mermaid
-flowchart TD
-    Read["收到历史页请求"] --> Session["绑定起始 OID 与读取会话"]
-    Session --> Git["读取 Git 提交记录"]
-    Git --> Layout["推进分支列并计算线段"]
-    Layout --> Page["返回至多 200 行及结束标志"]
-    Page --> Next{"还有历史记录"}
-    Next -->|请求下一页| Git
-    Next -->|结束| Close["回收 Git 子进程"]
-```
-
-## 区块暂存
-
-已暂存 diff 由 `git diff --cached` 读取，有 `HEAD` 时比较 `HEAD` 与暂存区，未建立分支时沿用 Git 的空树基准。未暂存 diff 比较暂存区与工作区。`$PATHSPEC` 由当前会话的文件路径编码而成，只匹配所选路径。未跟踪文件逐个列出，使用 `git diff --no-index` 与 `/dev/null` 比较。区块暂存适用于两侧模式相同的已跟踪普通文本文件。 [Git `diff`](https://git-scm.com/docs/git-diff)
-
-编辑器比较使用 `git status --porcelain=v2` 提供的 `HEAD` 与暂存区 blob OID。Rust 读取这两份文本，并用同一份未暂存补丁从暂存区文本重建工作区文本。无法组成文本比较时，返回原始 Git 补丁供界面显示。暂存仍使用原始补丁的字节。
-
-```sh
-/usr/bin/git -C "$REPO" diff \
-    --no-ext-diff --no-textconv --no-color --no-renames \
-    --src-prefix=a/ --dst-prefix=b/ --unified=3 --inter-hunk-context=0 -- "$PATHSPEC"
-```
-
-重读比较成功后，从原始字节保留完整文件头和所选 `@@` 区块。用 `git apply --cached --check --whitespace=nowarn -` 校验，再用 `git apply --cached --whitespace=nowarn -` 写入暂存区，两次都从标准输入读取同一补丁。完成后刷新两侧 diff 和工作树状态。 [Git `apply`](https://git-scm.com/docs/git-apply)
-
-```mermaid
-sequenceDiagram
-    participant Tauri
-    participant StageHunk
-    participant GitRunner
-    Tauri->>StageHunk: 传入工作树与所选区块
-    StageHunk->>GitRunner: 重读未暂存 diff
-    GitRunner-->>StageHunk: 返回原始补丁
-    alt 当前 diff 与快照相同
-        StageHunk->>GitRunner: 校验并写入暂存区
-        GitRunner-->>StageHunk: 返回退出状态
-    else 当前 diff 已变化
-        StageHunk->>StageHunk: 标记过期选择
-    end
-    StageHunk->>GitRunner: 读取最新状态和两侧 diff
-    StageHunk-->>Tauri: 返回暂存结果和刷新数据
-```
-
-## Rebase 恢复
-
-用 `git rev-parse --path-format=absolute --git-path rebase-merge` 找工作树各自的 merge backend 状态目录，有目录时按 `u` 条目判断冲突。重开应用时再次读取。尝试继续前应处于 `can_continue`，继续时设置 `GIT_EDITOR=/usr/bin/true` 沿用已准备的提交说明。活跃 rebase 经用户确认可中止。执行 `git rebase --continue` 或 `git rebase --abort` 后，重新读取 `HEAD`、冲突与状态目录。 [Git `worktree`](https://git-scm.com/docs/git-worktree#_details) [Git `rebase`](https://git-scm.com/docs/git-rebase)
-
-```mermaid
-stateDiagram-v2
-    state "读取工作树" as Inspect
-    state "正常工作树" as Idle
-    state "rebase 有冲突" as Conflicted
-    state "可以尝试继续" as CanContinue
-    [*] --> Inspect
-    Inspect --> Idle : 状态目录不存在
-    Inspect --> Conflicted : 目录存在且有未合并条目
-    Inspect --> CanContinue : 目录存在且无未合并条目
-    Idle --> Inspect : 刷新
-    Conflicted --> Inspect : 刷新或中止后重读
-    CanContinue --> Inspect : 刷新、继续或中止后重读
-```
-
-## 日志与计时
-
-一次打开及其首屏读取共用 `traceId`，每次暂存、继续或中止分配新的标识。Tauri 边界输出结构化 JSON，字段包括 `event`、`trace_id`、`action`、`result` 和建会话后的 `resource_id`。Git 失败时记录稳定 `error_code`，可用时附退出状态。业务事件包括 `worktree_opened`、`history_first_paint`、`hunk_staged`、`rebase_action_finished` 和 `operation_failed`。
-
-Rust 分别记录 Git 读满首批和布局的耗时，合并 `record_history_timing` 回传的前端耗时，按同一标识核对各阶段。首屏耗时是第一屏可见且可滚动时刻减去同一前端时钟记录的目录选择完成时刻。滚动数据按会话汇总。验收时从发布版 `.app` 的可执行文件收集 stdout 与 stderr。普通记录输出到 stdout，错误输出到 stderr。
-
-正常完成和过期 diff 等业务拒绝用 `INFO`，可恢复的异常信号用 `WARN`，操作失败用 `ERROR`，开发诊断用 `DEBUG`。在掌握操作上下文的边界记录一次失败。日志采用字段白名单，省略仓库绝对路径、远端 URL、文件内容、补丁和原始 Git stderr。
-
-## 可复现用例
-
-下文 `git` 指 `/usr/bin/git`，命令从用例所属的工作树根目录执行。区块暂存和 rebase 使用临时仓库。整体门槛见总览。 [实施与验收](overview.md#实施与验收)
-
-### 打开与历史
-
-- 用 `cargo test --workspace` 验证普通工作树、linked worktree、detached HEAD、未提交过的空仓库、普通目录和 bare 仓库的区分。实际打开摘要与系统 Git 对照。
-- 在临时仓库从根提交分出两个提交，再合并成第四个提交。每批两行，核对合并线能在跨批次后接到对应的父提交。
-- 选择有合并历史的完整仓库，例如 `rust-lang/rust` 的本地克隆。用 `git rev-list --count "$HEAD_OID"` 确认可达提交数。记录 `HEAD`、Mac 机型、macOS、Git 版本和 commit-graph 状态，先测同一命令读出前 200 条的耗时。
-- 用 `git rev-list --topo-order --max-count=1000 "$HEAD_OID" --` 对照应用返回的全部提交 ID 和顺序。用同一仓库、同一 `HEAD` 完全退出并重开发布版 `.app` 测五次，保留系统缓存的自然状态，记录所有结果并标记首次。
-
-### 布局迭代读接口
-
-- 用根提交、普通提交、重命名和合并提交验证右侧文件树与历史 diff。根提交对照空树，合并提交对照第一父提交，重命名保留两条路径。分别用系统 Git 核对元信息、状态和补丁。
-- 切换本地分支的历史范围，核对 `headOid` 和第一行 OID。记录并比较前后的工作树 `HEAD`、`git diff --cached` 和工作区文件哈希。
-- 快速切换历史会话、提交和文件，分别验证过期会话、提交或文件选择的错误结果。首批读取的作者和时间字段与 Git 输出对应，保留既有跨批次合并线验收。
-- 已用本机 Apple Git 核对历史作者与时间、本地引用、根提交和重命名的只读命令。界面交互用桌面构建产物复验。
-
-### 区块暂存
-
-1. 在临时仓库提交有 48 行的 `notes demo.txt`。修改第 4 行并用 `git add` 暂存，再修改第 20 行和第 40 行。保存 `git rev-parse HEAD` 和 `git hash-object --no-filters -- 'notes demo.txt'` 的结果。
-2. 暂存第 20 行的区块。`git diff --cached -- 'notes demo.txt'` 应包含第 4 和第 20 行，`git diff -- 'notes demo.txt'` 应只剩第 40 行。`HEAD` 和工作区文件哈希应与暂存前记录一致。
-3. 重做并打开 diff。用终端再次修改第 20 行后，从旧视图点击暂存。确认刷新 diff，暂存区只保留原先第 4 行的改动。
-
-### 继续和中止 rebase
-
-1. 准备两套独立临时仓库。每套从 `upstream` 根提交创建 `topic` linked worktree，两条分支各自修改并提交 `conflict.txt` 的同一行。再在 `topic` 提交一个只新增 `later.txt` 的提交。确认 `topic` 干净，记录原始提交。
-2. 在两套 `topic` 工作树运行 `GIT_SEQUENCE_EDITOR=/usr/bin/true /usr/bin/git rebase --interactive upstream`，使 rebase 停在 `conflict.txt`。核对 `topic` 冲突与主工作树的正常状态。用 `⌘Q` 完全退出应用后重开，选回 `topic` 并复查冲突和中止入口。
-3. 第一套解决冲突后运行 `git add -- conflict.txt`，刷新并继续。`git symbolic-ref --short HEAD` 应返回 `topic`，`git merge-base --is-ancestor upstream HEAD` 应成功，`git rev-list --count upstream..HEAD` 应为 2。核对 `HEAD:conflict.txt` 的解决内容和 `HEAD:later.txt`。
-4. 第二套从重开的 `.app` 中止。核对 `git symbolic-ref --short HEAD` 返回 `topic`，`git rev-parse HEAD` 与开始前相同，两个文件均恢复原内容。两套结束时 `git status --porcelain=v2` 为空，`rebase-merge` 路径消失。
+- 使用空仓库、根提交、普通提交、合并、重命名、分离 HEAD、含换行和通配符的路径，核对选定引用、历史页、图线和差异。
+- 分别检查 `git show HEAD:<路径>`、`git show :<路径>` 和工作树字节。覆盖已有暂存、同文件两侧变更、部分选择、提交检查、失败钩子、过期预览与索引编辑。
+- 在独立关联工作树中中断并重开变基会话，分别走继续与中止。再覆盖编辑待办、跳过、重写说明、二进制冲突和重置确认失效。
+- 以本地裸仓库核对推送预览、显式租约、上游设置和目标变化。验证搁置、按文件恢复贮藏、未跟踪二进制文件、工作树锁、子模块覆盖保护和浅历史补全。

@@ -18,6 +18,52 @@ pub struct FileDiff {
     pub staged_documents: Option<DiffDocuments>,
     pub unstaged_documents: Option<DiffDocuments>,
     pub selection: Option<DiffSelection>,
+    #[serde(skip)]
+    pub(crate) can_unstage: bool,
+    #[serde(skip)]
+    pub(crate) index_mode: u32,
+}
+
+impl FileDiff {
+    pub fn text_layers(&self) -> Option<[&str; 3]> {
+        if self.index_mode == 0
+            || !self.staged_text.is_empty() && self.staged_documents.is_none()
+            || !self.unstaged_text.is_empty() && self.unstaged_documents.is_none()
+        {
+            return None;
+        }
+        let staged = self.staged_documents.as_ref();
+        let unstaged = self.unstaged_documents.as_ref();
+        let index = staged
+            .map(|d| d.after.as_str())
+            .or_else(|| unstaged.map(|d| d.before.as_str()))?;
+        Some([
+            staged.map_or(index, |d| d.before.as_str()),
+            index,
+            unstaged.map_or(index, |d| d.after.as_str()),
+        ])
+    }
+
+    pub fn hunks(&self, staged: bool) -> Vec<DiffHunk> {
+        if !staged {
+            return self
+                .selection
+                .as_ref()
+                .map(|selection| selection.hunks.clone())
+                .unwrap_or_default();
+        }
+        if !self.can_unstage {
+            return Vec::new();
+        }
+        hunk_ranges(self.staged_text.as_bytes())
+            .into_iter()
+            .enumerate()
+            .map(|(index, range)| DiffHunk {
+                index,
+                text: self.staged_text[range].to_string(),
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -27,7 +73,7 @@ pub struct DiffSelection {
     pub hunks: Vec<DiffHunk>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct DiffHunk {
     pub index: usize,
     pub text: String,
@@ -101,6 +147,12 @@ impl DiffState {
         FileDiff {
             worktree_id: worktree_id.to_owned(),
             file_id: file.view.id.clone(),
+            index_mode: file.versions.as_ref().map_or(0, |v| v.index_mode),
+            can_unstage: file.view.index_status == 'M'
+                && staged_documents.is_some()
+                && !staged
+                    .split(|byte| *byte == b'\n')
+                    .any(|line| line.starts_with(b"old mode ")),
             staged_text: String::from_utf8_lossy(&staged).into_owned(),
             unstaged_text,
             staged_documents,
@@ -148,6 +200,8 @@ pub(crate) fn read_patch(
         "--no-textconv",
         "--no-color",
         "--no-renames",
+        "--binary",
+        "--full-index",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         "--unified=3",

@@ -1,23 +1,27 @@
 # Bushlark 技术选型分析
 
-Bushlark 采用 Rust 核心、系统 Git 和 Tauri 2，面向 macOS 提供提交图、区块暂存和交互式 rebase 恢复。 [技术架构](ARCHITECTURE.md)
-
-分析基线是 **Rebased `1.1.24`**。它基于 IntelliJ Community，随应用分发 JetBrains Runtime。Fetch、Push 和常规 rebase 通过外部 `git` 进程执行。独立的 Rust 客户端需要自行提供 IntelliJ 原本负责的提交图、编辑器、文件状态跟踪和操作恢复。 [发行页面](https://github.com/DetachHead/rebased/releases/tag/1.1.24) [构建配置](https://github.com/DetachHead/rebased/blob/1.1.24/build/src/org/jetbrains/intellij/build/RebasedProperties.kt) [Git 命令实现](https://github.com/DetachHead/rebased/blob/1.1.24/plugins/git4idea/backend/src/commands/GitImpl.java)
-
-| 功能 | 设计依据 |
-| --- | --- |
-| **提交图** | 用 `git rev-list --topo-order --parents` 读取提交关系，在 Rust 中计算分支线与合并线。固定查询的起始引用，让翻页前后的线条保持连续。界面只渲染可见行，选中提交后再加载文件和 diff。 [上游图布局实现](https://github.com/DetachHead/rebased/blob/1.1.24/platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/facade/PermanentGraphImpl.kt) |
-| **区块暂存** | 分别表示 `HEAD`、暂存区和工作区。同一个文件可以同时有已暂存和未暂存的修改。用 `git status --porcelain=v2 -z` 读取状态，应用所选区块前校验补丁仍然适用。 [Git 状态格式](https://git-scm.com/docs/git-status#_porcelain_format_version_2) [上游部分提交测试](https://github.com/DetachHead/rebased/blob/1.1.24/plugins/git4idea/tests/git4idea/tests/GitPartialCommitTest.kt) |
-| **交互式 rebase 恢复** | Git 执行历史重写。应用重开后，从当前工作树读取操作状态，恢复继续和中止入口。rebase 中 `ours` 指向上游和已经重放的提交，解释冲突内容时要保留这层含义。 [上游交互式 rebase](https://github.com/DetachHead/rebased/blob/1.1.24/plugins/git4idea/backend/src/rebase/interactive/GitInteractiveRebaseUsingLog.kt) [Git rebase 文档](https://git-scm.com/docs/git-rebase) |
+Bushlark 采用 Rust、GPUI、GPUI Kit 和系统 Git。目标是让提交图、差异和索引操作直接使用同一份 Rust 仓库数据。[技术架构](ARCHITECTURE.md)
 
 ## 桌面框架
 
-Tauri 2 支持 TypeScript 界面，CodeMirror 6 提供文本选择和 diff 编辑器。GPUI 可用于全 Rust 界面，需要单独验证长列表、文本选择、diff 和三方编辑的实现成本。提交图、区块暂存和 rebase 状态读取由独立的 Rust 核心提供，两种界面可以共用。 [Tauri 进程模型](https://tauri.app/concept/process-model/) [CodeMirror Merge](https://github.com/codemirror/merge) [GPUI 官方说明](https://github.com/zed-industries/zed/blob/main/crates/gpui/README.md)
+上一版界面运行在 Tauri 的 WKWebView 中。历史数据、文件选择和独立窗口要经过命令序列化与页面事件。原生版使用 GPUI 实体、后台任务和窗口句柄，保留了已有的 Rust 提交图和补丁解析。原生版的最近仓库与偏好改用独立文件，旧网页存储仍保留在原位置。
+
+[GPUI Kit 的应用入口](https://gpui-kit.com/docs/getting-started/)提供相互匹配的 GPUI、组件和默认资源。选用 Kit 1.2.0 的 `gpui-pre` 后端，锁定官方 GPUI 0.3.0。数据密集的日志使用 `uniform_list`，用 `canvas` 画每行的提交节点与合并线。输入法、焦点、文本编辑、快捷键、命令面板和可拖动分栏由 GPUI 与 Kit 处理。
+
+Kit 的补丁查看器只读。普通文本比较、选区、标记和行内差异使用它的 `DiffState`。工作区、暂存区及三方冲突结果由独立的 `EditorState` 编辑。区块写入仍以 Git 生成的补丁为准。主题迁移保留了原来的配色数据，词法高亮改由 Syntect 提供。
 
 ## Git 后端
 
-系统 Git 沿用用户配置的 hooks、SSH、凭据助手和签名。`git2` 提供 rebase API，`gix` 提供纯 Rust 的仓库与对象操作。如果进程调用成为历史读取的瓶颈，可以针对该只读路径评估替代实现。 [git2 Rebase API](https://docs.rs/git2/latest/git2/struct.Rebase.html) [gitoxide 能力清单](https://github.com/GitoxideLabs/gitoxide/blob/main/crate-status.md)
+`bushlark-core` 继续调用 `/usr/bin/git`，保留系统 Git 的仓库格式、钩子、签名、凭据助手和冲突状态。所有命令使用参数数组，补丁和提交消息通过标准输入传递。在打开用户指定的仓库前清除可能重定向工作树、索引或对象库的 Git 环境变量。
 
-## 上游参考
+命令行后端需要处理子进程、状态变化、非 UTF-8 路径和 Git 版本差异。交互式变基依赖系统 Git 的状态目录与序列编辑器约定。新增写入先通过临时仓库校验，覆盖失败后保留原内容与重新打开工作树后的恢复。参见 [Git status](https://git-scm.com/docs/git-status)、[git apply](https://git-scm.com/docs/git-apply)、[git rebase](https://git-scm.com/docs/git-rebase) 和 [git worktree](https://git-scm.com/docs/git-worktree)。
 
-Bushlark 使用独立的项目名、图标和界面。使用上游源码或资产时，按具体文件核对许可并保留适用的版权和 NOTICE。 [上游构建条款](https://github.com/DetachHead/rebased/blob/1.1.24/LICENSE.txt) [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0#redistribution) [上游贡献政策](https://github.com/DetachHead/rebased/blob/1.1.24/CONTRIBUTING.md#ai-code-policy)
+## 交互参考与许可
+
+| 项目 | 对照内容 |
+| --- | --- |
+| [Rebased 1.1.24](https://github.com/DetachHead/rebased/blob/1.1.24/screenshot.png) | 提交图居中，左侧组织变更与提交说明，右侧分隔文件和提交详情 |
+| [OpenIDEA 版本控制指南](https://github.com/l0ng-ai/openidea/blob/72676bb95c42daaee2fd0f343b2f083c97b03925/docs/zh/guide/vcs.mdx) | 提交勾选、变基计划、工作树、远程、文件历史和冲突处理 |
+| [Winc Git 工作流](https://github.com/DEEIX-AI/Winc/tree/8ce3ed18d5ada89cba43bef327c3dc7606c77f4f/crates/winc-app/src/app/git) | 多仓库切换、暂存与勾选两种提交模式、组合差异和逐行注释 |
+
+三个参考客户端的默认布局、键位和编辑器行为存在差异。Bushlark 沿用自己的产品名称、图标和界面代码。参考客户端的源码、商标与图标不随应用分发。项目已有字体、主题配色和 vscode-icons 图标的声明保存在[许可目录](../../resources/licenses/)。

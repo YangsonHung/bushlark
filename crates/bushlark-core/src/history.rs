@@ -12,26 +12,47 @@ use serde::{Deserialize, Serialize};
 use crate::git::{CommandError, GitRequest, GitRunner, HistoryControl, io_failed, line, run};
 
 const PAGE_SIZE: usize = 200;
-const MAX_COMMITS: usize = 1_000;
-
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct HistoryFilters {
     pub author: Option<String>,
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub path: Option<String>,
+    pub follow: bool,
+    pub lines: Option<(usize, usize)>,
+    pub text: String,
+    pub match_case: bool,
+    pub regex: bool,
+    pub all_branches: bool,
+    pub first_parent: bool,
+    pub hide_merges: bool,
+    pub date_order: bool,
+    pub only_oids: Option<HashSet<String>>,
 }
 
 impl HistoryFilters {
     pub(crate) fn validate(&self) -> Result<(), CommandError> {
-        if self
-            .author
-            .as_deref()
-            .is_some_and(|author| author.contains(['\0', '\r', '\n']))
+        if self.lines.is_some_and(|(start, end)| {
+            start == 0
+                || end < start
+                || self.all_branches
+                || self.path.as_deref().is_none_or(str::is_empty)
+        }) {
+            return Err(CommandError::new(
+                "invalid_request",
+                "行历史需要单个文件和一个历史范围。",
+            ));
+        }
+        if self.text.contains(['\0', '\r', '\n'])
+            || self
+                .author
+                .as_deref()
+                .is_some_and(|author| author.contains(['\0', '\r', '\n']))
         {
             return Err(CommandError::new(
                 "invalid_request",
-                "请输入单行作者筛选词。",
+                "搜索条件必须为单行文本。",
             ));
         }
         if self.since.is_some_and(|date| date < 0)
@@ -46,18 +67,17 @@ impl HistoryFilters {
                 "请输入有效的提交日期范围。",
             ));
         }
-        if let Some(path) = self.path.as_deref() {
-            if path.contains('\0')
+        if let Some(path) = self.path.as_deref()
+            && (path.contains('\0')
                 || Path::new(path).is_absolute()
                 || Path::new(path)
                     .components()
-                    .any(|component| component == Component::ParentDir)
-            {
-                return Err(CommandError::new(
-                    "invalid_request",
-                    "请输入仓库内的相对路径。",
-                ));
-            }
+                    .any(|component| component == Component::ParentDir))
+        {
+            return Err(CommandError::new(
+                "invalid_request",
+                "请输入仓库内的相对路径。",
+            ));
         }
         Ok(())
     }
@@ -89,7 +109,7 @@ pub struct HistoryRow {
     pub segments: Vec<GraphSegment>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphSegment {
     pub from_column: usize,
@@ -98,7 +118,7 @@ pub struct GraphSegment {
     pub to_edge: RowEdge,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RowEdge {
     Top,
@@ -113,15 +133,16 @@ pub struct HistoryRefs {
     pub refs: Vec<HistoryRef>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HistoryRef {
+    pub object_oid: String,
     pub id: String,
     pub name: String,
     pub oid: String,
     pub kind: HistoryRefKind,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryRefKind {
     Local,
@@ -201,6 +222,9 @@ pub(crate) fn read_refs(git: &dyn GitRunner, root: &Path) -> Result<Vec<HistoryR
             .map(str::to_owned)
             .unwrap_or_else(|_| format!("{reference:02x?}"));
         refs.push(HistoryRef {
+            object_oid: std::str::from_utf8(oid)
+                .map_err(|_| malformed())?
+                .to_owned(),
             id,
             name: String::from_utf8_lossy(name).into_owned(),
             oid: commit_oid,
@@ -237,15 +261,20 @@ impl HistorySession {
         filters: Option<&HistoryFilters>,
     ) -> Result<Self, CommandError> {
         let start = Instant::now();
+        let defaults = HistoryFilters::default();
+        let filters = filters.unwrap_or(&defaults);
         let author = filters
-            .and_then(|filters| filters.author.as_deref())
+            .author
+            .as_deref()
             .filter(|author| !author.is_empty());
-        let path = filters
-            .and_then(|filters| filters.path.as_deref())
-            .filter(|path| !path.is_empty());
-        let since = filters.and_then(|filters| filters.since);
-        let until = filters.and_then(|filters| filters.until);
-        let filtered = author.is_some() || path.is_some() || since.is_some() || until.is_some();
+        let path = filters.path.as_deref().filter(|path| !path.is_empty());
+        let filtered = author.is_some()
+            || path.is_some()
+            || filters.since.is_some()
+            || filters.until.is_some()
+            || !filters.text.is_empty()
+            || filters.only_oids.is_some()
+            || filters.hide_merges;
 
         let mut args = Vec::<OsString>::new();
         if path.is_some() {
@@ -254,7 +283,11 @@ impl HistorySession {
         args.extend(
             [
                 "log",
-                "--topo-order",
+                if filters.date_order {
+                    "--date-order"
+                } else {
+                    "--topo-order"
+                },
                 "--no-color",
                 "--no-notes",
                 "--no-decorate",
@@ -264,24 +297,57 @@ impl HistorySession {
             ]
             .map(OsString::from),
         );
-        args.push(format!("--max-count={MAX_COMMITS}").into());
+        if filters.only_oids.as_ref().is_some_and(HashSet::is_empty) {
+            args.push("--max-count=0".into());
+        }
+        if filters.all_branches {
+            args.extend(["--branches", "--remotes", "--tags"].map(OsString::from));
+        }
+        if filters.first_parent {
+            args.push("--first-parent".into());
+        }
+        if filters.hide_merges {
+            args.push("--no-merges".into());
+        }
         if path.is_some() {
             args.push("--parents".into());
         }
+        if let (Some(path), Some((start, end))) = (path, filters.lines) {
+            args.push("--no-patch".into());
+            args.push(format!("-L{start},{end}:{path}").into());
+        } else if filters.follow && path.is_some() {
+            args.push("--follow".into());
+        }
+        if author.is_some() || !filters.text.is_empty() {
+            args.push(
+                if filters.regex {
+                    "--extended-regexp"
+                } else {
+                    "--fixed-strings"
+                }
+                .into(),
+            );
+            if !filters.match_case {
+                args.push("--regexp-ignore-case".into());
+            }
+        }
         if let Some(author) = author {
-            args.push("--fixed-strings".into());
-            args.push("--regexp-ignore-case".into());
             args.push(format!("--author={author}").into());
         }
-        if let Some(since) = since {
+        if !filters.text.is_empty() {
+            args.push(format!("--grep={}", filters.text).into());
+        }
+        if let Some(since) = filters.since {
             args.push(format!("--since-as-filter=@{since} +0000").into());
         }
-        if let Some(until) = until {
+        if let Some(until) = filters.until {
             args.push(format!("--until=@{until} +0000").into());
         }
         args.push(head_oid.as_str().into());
         args.push("--".into());
-        args.extend(path.map(OsString::from));
+        if filters.lines.is_none() {
+            args.extend(path.map(OsString::from));
+        }
         let args = args.iter().map(OsString::as_os_str).collect::<Vec<_>>();
         let process = git.start_history(GitRequest {
             root: Some(root),
@@ -299,11 +365,14 @@ impl HistorySession {
             timing_claimed: AtomicBool::new(false),
             cursor: Mutex::new(HistoryCursor {
                 reader: if filtered {
-                    HistoryReader::FilteredStream(reader)
+                    HistoryReader::FilteredStream(reader, filters.only_oids.clone())
                 } else {
                     HistoryReader::Stream(reader)
                 },
-                layout: GraphLayout::default(),
+                layout: GraphLayout {
+                    first_parent: filters.first_parent,
+                    ..Default::default()
+                },
                 returned_commits: HashMap::new(),
                 exhausted: false,
                 process_start_ms: millis_since(start),
@@ -369,8 +438,7 @@ impl HistorySession {
         let read_started = Instant::now();
         let mut commits = Vec::with_capacity(page_size);
         if !cursor.exhausted {
-            let remaining = MAX_COMMITS - cursor.returned_commits.len();
-            for _ in 0..page_size.min(remaining) {
+            for _ in 0..page_size {
                 match cursor.reader.next()? {
                     Some(record) => commits.push(record),
                     None => {
@@ -379,7 +447,6 @@ impl HistorySession {
                     }
                 }
             }
-            cursor.exhausted |= commits.len() == remaining;
             if cursor.exhausted {
                 self.control.finish()?;
             }
@@ -439,7 +506,7 @@ struct HistoryCursor {
 
 enum HistoryReader {
     Stream(CommitReader),
-    FilteredStream(CommitReader),
+    FilteredStream(CommitReader, Option<HashSet<String>>),
     Buffered {
         commits: std::vec::IntoIter<Commit>,
         visible: HashSet<String>,
@@ -450,12 +517,12 @@ impl HistoryReader {
     fn next(&mut self) -> Result<Option<Commit>, CommandError> {
         match self {
             Self::Stream(reader) => reader.next(),
-            Self::FilteredStream(reader) => {
-                // Git limits this result to MAX_COMMITS. Know the matching OIDs
-                // across page boundaries before drawing any filtered edges.
+            Self::FilteredStream(reader, only) => {
                 let mut commits = Vec::new();
                 while let Some(commit) = reader.next()? {
-                    commits.push(commit);
+                    if only.as_ref().is_none_or(|oids| oids.contains(&commit.oid)) {
+                        commits.push(commit);
+                    }
                 }
                 let visible = commits.iter().map(|commit| commit.oid.clone()).collect();
                 let mut commits = commits.into_iter();
@@ -475,9 +542,9 @@ impl HistoryReader {
     }
 }
 
-struct CommitReader(BufReader<ChildStdout>);
+struct CommitReader<R = BufReader<ChildStdout>>(R);
 
-impl CommitReader {
+impl<R: BufRead> CommitReader<R> {
     fn next(&mut self) -> Result<Option<Commit>, CommandError> {
         let Some(oid) = self.read_field()? else {
             return Ok(None);
@@ -528,9 +595,74 @@ struct Commit {
     committed_at: i64,
 }
 
+pub struct BranchHistory {
+    pub oid: String,
+    pub rows: Vec<HistoryRow>,
+}
+
+impl crate::WorktreeSession {
+    pub fn branch_comparison(
+        &self,
+        left: &str,
+        right: &str,
+    ) -> Result<[BranchHistory; 2], CommandError> {
+        let left = self.resolve_commit(left)?;
+        let right = self.resolve_commit(right)?;
+        let range = format!("{left}...{right}");
+        let output = run(
+            self.git.as_ref(),
+            Some(&self.root),
+            &[
+                "log",
+                "--topo-order",
+                "--left-right",
+                "--no-color",
+                "--no-notes",
+                "--no-decorate",
+                "--no-show-signature",
+                "-z",
+                "--format=%m%H%x00%P%x00%s%x00%an%x00%ct",
+                &range,
+                "--",
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(CommandError::from_git(
+                "git_failed",
+                "无法比较分支。",
+                &output,
+            ));
+        }
+        let mut reader = CommitReader(output.stdout.as_slice());
+        let mut sides = [Vec::new(), Vec::new()];
+        while let Some(mut commit) = reader.next()? {
+            let index = match commit.oid.as_bytes().first() {
+                Some(b'<') => 0,
+                Some(b'>') => 1,
+                _ => return Err(malformed_history()),
+            };
+            commit.oid.remove(0);
+            sides[index].push(commit);
+        }
+        let [a, b] = sides;
+        let history = |oid, commits: Vec<Commit>| {
+            let visible = commits.iter().map(|c| c.oid.clone()).collect();
+            let mut layout = GraphLayout::default();
+            let rows = commits
+                .into_iter()
+                .map(|c| layout.add(c, Some(&visible)))
+                .collect();
+            BranchHistory { oid, rows }
+        };
+        self.ensure_open()?;
+        Ok([history(left, a), history(right, b)])
+    }
+}
+
 #[derive(Default)]
 struct GraphLayout {
     lanes: Vec<Option<String>>,
+    first_parent: bool,
 }
 
 impl GraphLayout {
@@ -558,6 +690,11 @@ impl GraphLayout {
         let graph_parents = commit
             .parents
             .iter()
+            .take(if self.first_parent {
+                1
+            } else {
+                commit.parents.len()
+            })
             .filter(|parent| visible.is_none_or(|shown| shown.contains(*parent)));
         for (index, parent) in graph_parents.enumerate() {
             let column = self.find(parent).unwrap_or_else(|| {

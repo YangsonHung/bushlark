@@ -18,7 +18,7 @@ use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 use super::{
     Workbench, WorkbenchEvent,
     blame::{AnnotatedFile, Blame, BlameEvent},
-    diff::{CompareEvent, Comparison, Content, IndexEditor, Origin, SaveIndex},
+    diff::{CompareEvent, Comparison, Content, IndexEditor, Navigation, Origin, SaveIndex},
     history::{BranchComparison, BranchEvent},
     merge::MergeEditor,
     rebase::RebaseEditor,
@@ -506,6 +506,29 @@ impl Workbench {
         self.show_comparison(content, false, w, cx);
     }
 
+    fn diff_navigation(&self, source: &Origin) -> Option<Navigation> {
+        if let Some((id, _)) = source.local_file() {
+            let status = &self.data.status;
+            return Some(Navigation {
+                index: status.files.iter().position(|f| f.id == id)?,
+                count: status.files.len(),
+                base: status.head.oid().map(|oid| short_oid(oid).to_owned()),
+            });
+        }
+        let Origin::Commit { oid, path } = source else {
+            return None;
+        };
+        let details = self.log.details.as_ref().filter(|d| d.oid == *oid)?;
+        Some(Navigation {
+            index: details.files.iter().position(|f| f.path == *path)?,
+            count: details.files.len(),
+            base: details
+                .base_oid
+                .as_deref()
+                .map(|oid| short_oid(oid).to_owned()),
+        })
+    }
+
     fn show_comparison(
         &mut self,
         content: Content,
@@ -514,6 +537,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.check_selection(&content, w, cx);
+        let navigation = self.diff_navigation(&content.source);
         let detached = !preview && prefs(cx).detached;
         if !detached {
             let existing = self.tabs.iter().position(|tab| match tab {
@@ -527,7 +551,10 @@ impl Workbench {
             };
             if let Some(index) = target {
                 if let Document::Diff(view) = &self.tabs[index] {
-                    view.update(cx, |view, cx| view.replace(content, cx));
+                    view.update(cx, |view, cx| {
+                        view.navigation = navigation;
+                        view.replace(content, cx);
+                    });
                 }
                 if preview {
                     self.active_tab = Some(index);
@@ -540,7 +567,8 @@ impl Workbench {
                 return;
             }
         }
-        let view = cx.new(|cx| Comparison::new(content, detached, self.checked.clone(), cx));
+        let view =
+            cx.new(|cx| Comparison::new(content, navigation, detached, self.checked.clone(), cx));
         cx.subscribe_in(&view, w, Self::diff_event).detach();
         if detached {
             self.detach_view(view, cx);
@@ -853,7 +881,11 @@ impl Workbench {
                             return;
                         }
                         this.check_selection(&data, w, cx);
-                        view.update(cx, |v, cx| v.replace(data, cx));
+                        let navigation = this.diff_navigation(&data.source);
+                        view.update(cx, |v, cx| {
+                            v.navigation = navigation;
+                            v.replace(data, cx);
+                        });
                     },
                 );
             } else if matches!(content.source, Origin::Combined) {

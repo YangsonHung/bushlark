@@ -128,6 +128,13 @@ impl CommitSelection {
         }
     }
 
+    pub fn selected_staged(&self, diff: &FileDiff) -> Option<bool> {
+        match self.files.get(&diff.file_id)? {
+            Inclusion::File => Some(!diff.staged_text.is_empty()),
+            Inclusion::Partial(part) => Some(part.staged),
+        }
+    }
+
     pub fn part(&self, id: &str) -> Option<&SelectedLines> {
         match self.files.get(id) {
             Some(Inclusion::Partial(part)) => Some(part),

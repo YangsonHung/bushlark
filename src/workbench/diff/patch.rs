@@ -1,15 +1,34 @@
+use super::document::{Document, Edit};
 use crate::workbench::selection::ChangedLine;
-use bushlark_core::{ChangeSelection, DiffDocuments, DiffHunk};
+use bushlark_core::{ChangeSelection, DiffDocuments};
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffSide};
 
 pub struct Prepared {
+    pub(super) document: Option<Document>,
     pub files: Vec<DiffFile>,
     pub anchors: Vec<DiffLinePosition>,
     changes: Vec<Vec<ChangedLine>>,
     pub error: Option<String>,
 }
 
+impl Edit {
+    pub(super) fn anchor(&self, file: &DiffFile) -> DiffLinePosition {
+        let (side, line) = if self.lines[0].is_empty() {
+            (DiffSide::Modified, self.lines[1].start)
+        } else {
+            (DiffSide::Original, self.lines[0].start)
+        };
+        DiffLinePosition::new(file.path().clone(), side, line + 1)
+    }
+}
+
 impl Prepared {
+    pub(super) fn change_count(&self) -> usize {
+        self.document
+            .as_ref()
+            .map_or(self.anchors.len(), |doc| doc.edits.len())
+    }
+
     pub fn lines(&self, selections: &[ChangeSelection]) -> Vec<ChangedLine> {
         let mut lines = Vec::new();
         for selection in selections {
@@ -27,7 +46,7 @@ impl Prepared {
         lines
     }
 
-    pub fn parse(patch: &str, documents: Option<&DiffDocuments>, hunks: Vec<DiffHunk>) -> Self {
+    pub fn parse(patch: &str, documents: Option<&DiffDocuments>, selectable: bool) -> Self {
         let full = documents.and_then(|text| full_context(patch, text));
         let parsed = match full {
             Some(ref display) => DiffFile::parse(display).or_else(|_| DiffFile::parse(patch)),
@@ -36,27 +55,29 @@ impl Prepared {
         match parsed {
             Ok(files) => {
                 let mut anchors = Vec::new();
-                let mut changes = Vec::new();
-                if let Some(file) = files.first() {
-                    for hunk in hunks {
-                        let lines = changed_lines(&hunk.text);
-                        let Some(line) = lines.first() else {
-                            break;
-                        };
-                        let side = if line.old {
-                            DiffSide::Original
-                        } else {
-                            DiffSide::Modified
-                        };
-                        anchors.push(DiffLinePosition::new(
-                            file.path().clone(),
-                            side,
-                            line.number,
-                        ));
-                        changes.push(lines);
+                let mut changes: Vec<Vec<ChangedLine>> = Vec::new();
+                let edits = if files.len() == 1 && (selectable || documents.is_some()) {
+                    edits(patch).unwrap_or_default()
+                } else {
+                    vec![]
+                };
+                if selectable {
+                    for edit in &edits {
+                        if edit.hunk == changes.len() {
+                            anchors.push(edit.anchor(&files[0]));
+                            changes.push(vec![]);
+                        }
+                        changes[edit.hunk].extend(edit.changed_lines());
                     }
                 }
+                let document = match (files.as_slice(), documents) {
+                    ([file], Some(docs)) if !file.is_truncated() => {
+                        Document::new(edits, docs, &file.language())
+                    }
+                    _ => None,
+                };
                 Self {
+                    document,
                     files,
                     anchors,
                     changes,
@@ -64,6 +85,7 @@ impl Prepared {
                 }
             }
             Err(error) => Self {
+                document: None,
                 files: vec![],
                 changes: vec![],
                 anchors: vec![],
@@ -79,39 +101,51 @@ fn start(span: &str) -> Option<usize> {
     Some(if count == "0" { line + 1 } else { line })
 }
 
-fn changed_lines(hunk: &str) -> Vec<ChangedLine> {
-    let mut lines = hunk.lines();
-    let mut header = lines.next().unwrap_or("").split_ascii_whitespace().skip(1);
-    let (Some(mut old), Some(mut new)) =
-        (header.next().and_then(start), header.next().and_then(start))
-    else {
-        return vec![];
-    };
-    let mut changed = Vec::new();
-    for line in lines {
-        match line.as_bytes().first() {
-            Some(b'-') => {
-                changed.push(ChangedLine {
-                    old: true,
-                    number: old,
-                });
-                old += 1;
-            }
-            Some(b'+') => {
-                changed.push(ChangedLine {
-                    old: false,
-                    number: new,
-                });
-                new += 1;
-            }
-            Some(b'\\') => {}
-            _ => {
-                old += 1;
-                new += 1;
-            }
+fn edits(patch: &str) -> Option<Vec<Edit>> {
+    let mut lines = patch
+        .lines()
+        .skip_while(|s| !s.starts_with("@@ "))
+        .peekable();
+    let mut edits = Vec::new();
+    let mut hunk = 0;
+    let mut cursor = [0; 2];
+    while let Some(header) = lines.next() {
+        let first_edit = edits.len();
+        let mut spans = header.split_ascii_whitespace().skip(1);
+        let old = start(spans.next()?)?.checked_sub(1)?;
+        let new = start(spans.next()?)?.checked_sub(1)?;
+        if old.checked_sub(cursor[0])? != new.checked_sub(cursor[1])? {
+            return None;
         }
+        cursor = [old, new];
+        let mut active = None;
+        while let Some(line) = lines.next_if(|s| !s.starts_with("@@ ")) {
+            let side = match line.as_bytes().first() {
+                Some(b'-') => 0,
+                Some(b'+') => 1,
+                Some(b'\\') => continue,
+                Some(b' ') | None => {
+                    edits.extend(active.take());
+                    cursor[0] += 1;
+                    cursor[1] += 1;
+                    continue;
+                }
+                _ => return None,
+            };
+            let edit = active.get_or_insert_with(|| Edit {
+                lines: cursor.map(|start| start..start),
+                hunk,
+            });
+            cursor[side] += 1;
+            edit.lines[side].end = cursor[side];
+        }
+        edits.extend(active);
+        if edits.len() == first_edit {
+            return None;
+        }
+        hunk += 1;
     }
-    changed
+    Some(edits)
 }
 
 fn full_context(patch: &str, docs: &DiffDocuments) -> Option<String> {

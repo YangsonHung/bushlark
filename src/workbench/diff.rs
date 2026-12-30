@@ -1,6 +1,8 @@
+mod document;
 mod images;
 mod index_editor;
 mod patch;
+mod split;
 
 pub(super) use index_editor::{IndexEditor, SaveIndex};
 
@@ -10,9 +12,11 @@ use bushlark_core::{ChangeAction, ChangeSelection, CommitDiff, FileDiff};
 use gpui_kit::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     diff::{
         Diff, DiffChangeIndicator, DiffEvent, DiffGutterMarker, DiffHoverHighlight,
-        DiffHunkSeparator, DiffInlineUnit, DiffMode, DiffSide, DiffSpanHighlight, DiffState,
+        DiffHunkSeparator, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight,
+        DiffState,
     },
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -27,7 +31,7 @@ use crate::shortcuts::{
     CloseTab, NextChange, NextFile, PreviousChange, PreviousFile, SearchHistory,
 };
 use crate::ui::{
-    copy_text, key_label, menu_item, short_oid,
+    copy_text, icon, key_label, label, menu_item, short_oid,
     theme::{Region, palette},
     tool,
 };
@@ -90,7 +94,7 @@ impl Content {
         } else {
             (&diff.unstaged_text, diff.unstaged_documents.as_ref())
         };
-        let prepared = Prepared::parse(text, docs, diff.hunks(staged));
+        let prepared = Prepared::parse(text, docs, !diff.hunks(staged).is_empty());
         Self {
             title: path,
             patch: text.clone(),
@@ -101,7 +105,7 @@ impl Content {
     }
 
     pub fn commit(path: String, diff: CommitDiff) -> Self {
-        let prepared = Prepared::parse(&diff.text, diff.documents.as_ref(), vec![]);
+        let prepared = Prepared::parse(&diff.text, diff.documents.as_ref(), false);
         Self {
             title: format!("{}  {}", path, short_oid(&diff.oid)),
             source: Origin::Commit {
@@ -115,7 +119,7 @@ impl Content {
     }
 
     pub fn patch(title: String, patch: String, source: Origin) -> Self {
-        let prepared = Prepared::parse(&patch, None, vec![]);
+        let prepared = Prepared::parse(&patch, None, false);
         Self {
             title,
             patch,
@@ -140,13 +144,22 @@ pub enum CompareEvent {
     Export,
 }
 
+pub(super) struct Navigation {
+    pub index: usize,
+    pub count: usize,
+    pub base: Option<String>,
+}
+
 pub struct Comparison {
     pub content: Content,
     pub detached: bool,
     checked: Entity<CommitSelection>,
     state: Entity<DiffState>,
     focus: FocusHandle,
-    hunk: usize,
+    change: usize,
+    split: split::Split,
+    width: Pixels,
+    pub(super) navigation: Option<Navigation>,
     find: Option<Entity<InputState>>,
     matches: Vec<DiffSpanHighlight>,
     match_index: usize,
@@ -167,6 +180,7 @@ fn mode(cx: &App) -> DiffMode {
 impl Comparison {
     pub fn new(
         content: Content,
+        navigation: Option<Navigation>,
         detached: bool,
         checked: Entity<CommitSelection>,
         cx: &mut Context<Self>,
@@ -196,7 +210,10 @@ impl Comparison {
             checked,
             state,
             focus: cx.focus_handle(),
-            hunk: 0,
+            change: 0,
+            split: split::Split::default(),
+            width: px(0.),
+            navigation,
             find: None,
             matches: vec![],
             match_index: 0,
@@ -217,14 +234,19 @@ impl Comparison {
         if self.content.title == content.title
             && self.content.patch == content.patch
             && self.content.prepared.error == content.prepared.error
+            && self.content.prepared.change_count() == content.prepared.change_count()
         {
             self.content = content;
             cx.notify();
             return;
         }
-        self.hunk = self
-            .hunk
-            .min(content.prepared.anchors.len().saturating_sub(1));
+        self.split = split::Split::default();
+        self.change = if self.content.same_target(&content) {
+            self.change
+                .min(content.prepared.change_count().saturating_sub(1))
+        } else {
+            0
+        };
         self.state.update(cx, |state, cx| {
             state.set_files(content.prepared.files.clone(), cx)
         });
@@ -236,23 +258,36 @@ impl Comparison {
     }
 
     fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(position) = self.content.prepared.anchors.get(index).cloned() {
-            self.hunk = index;
-            self.state.update(cx, |state, cx| {
-                state.set_selected_lines(None, cx);
-                state.scroll_to_line(position, cx);
-            });
-            cx.notify();
+        let prepared = &self.content.prepared;
+        let position = match &prepared.document {
+            Some(doc) => doc.edits[index].anchor(&prepared.files[0]),
+            None => prepared.anchors[index].clone(),
+        };
+        self.change = index;
+        self.state
+            .update(cx, |state, cx| state.set_selected_lines(None, cx));
+        self.reveal(position, cx);
+        cx.notify();
+    }
+
+    fn reveal(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        if !prefs(cx).unified
+            && let Some(doc) = &self.content.prepared.document
+        {
+            self.split.reveal(&position, doc, cx);
+        } else {
+            self.state
+                .update(cx, |state, cx| state.scroll_to_line(position, cx));
         }
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let count = self.content.prepared.anchors.len();
+        let count = self.content.prepared.change_count();
         if count > 0 {
             let next = if forward {
-                (self.hunk + 1) % count
+                (self.change + 1) % count
             } else {
-                (self.hunk + count - 1) % count
+                (self.change + count - 1) % count
             };
             self.go_to(next, cx);
         } else {
@@ -332,52 +367,51 @@ impl Comparison {
             )
         };
         let mut controls = h_flex().gap_1();
-        for (side, text, empty) in [
-            (
-                false,
-                tr("Unstaged", "未暂存"),
-                diff.unstaged_text.is_empty(),
-            ),
-            (true, tr("Staged", "已暂存"), diff.staged_text.is_empty()),
-        ] {
-            if empty {
-                continue;
+        if !diff.staged_text.is_empty() && !diff.unstaged_text.is_empty() {
+            for (side, text) in [
+                (false, tr("Unstaged", "未暂存")),
+                (true, tr("Staged", "已暂存")),
+            ] {
+                controls = controls.child(
+                    Button::new(if side { "show-staged" } else { "show-unstaged" })
+                        .ghost()
+                        .small()
+                        .label(text)
+                        .selected(side == staged)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Origin::Change { diff, staged } = &this.content.source
+                                && *staged != side
+                            {
+                                this.change = 0;
+                                let mut next =
+                                    Content::change(this.content.title.clone(), diff.clone(), side);
+                                next.pictures = this.content.pictures.clone();
+                                this.replace(next, cx);
+                            }
+                        })),
+                );
             }
-            controls = controls.child(
-                Button::new(if side { "show-staged" } else { "show-unstaged" })
-                    .ghost()
-                    .small()
-                    .label(text)
-                    .selected(side == staged)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Origin::Change { diff, staged } = &this.content.source
-                            && *staged != side
-                        {
-                            this.hunk = 0;
-                            let mut next =
-                                Content::change(this.content.title.clone(), diff.clone(), side);
-                            next.pictures = this.content.pictures.clone();
-                            this.replace(next, cx);
-                        }
-                    })),
-            );
         }
-        controls = controls
-            .child(div().w(px(1.)).h(px(18.)).bg(palette(cx).line).mx_1())
-            .child(
-                Button::new("whole-file")
-                    .small()
-                    .label(file_label)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(CompareEvent::Whole(action)))),
-            );
+        controls = controls.child(
+            Button::new("whole-file")
+                .ghost()
+                .small()
+                .label(file_label)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CompareEvent::Whole(action)))),
+        );
         if count > 0 && !self.raw && self.content.prepared.error.is_none() {
-            let line = self.selection(cx);
-            let lines = line.is_some();
-            let selection = line.unwrap_or_else(|| vec![ChangeSelection::Hunk(self.hunk)]);
-            let caption = if lines {
-                line_label.to_owned()
-            } else {
-                format!("{hunk_label} {}/{}", self.hunk + 1, count)
+            let hunk = self
+                .content
+                .prepared
+                .document
+                .as_ref()
+                .map_or(self.change, |doc| doc.edits[self.change].hunk);
+            let (selection, caption) = match self.selection(cx) {
+                Some(lines) => (lines, line_label.to_owned()),
+                None => (
+                    vec![ChangeSelection::Hunk(hunk)],
+                    format!("{hunk_label} {}/{}", hunk + 1, count),
+                ),
             };
             if !self.checked.read(cx).uses_index(cx) {
                 let picks = self.content.prepared.lines(&selection);
@@ -406,7 +440,7 @@ impl Comparison {
                         if included {
                             Glyph::SquareCheck
                         } else {
-                            Glyph::Square
+                            Glyph::ListChecks
                         },
                         tip,
                     )
@@ -424,7 +458,7 @@ impl Comparison {
             controls = controls.child(
                 Button::new("hunk-action")
                     .small()
-                    .primary()
+                    .ghost()
                     .label(caption)
                     .disabled(selected.is_empty())
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -449,6 +483,112 @@ impl Comparison {
             }
         }
         controls.into_any_element()
+    }
+
+    fn summary(&self, doc: &document::Document, cx: &App) -> impl IntoElement + use<> {
+        let tr = language(cx);
+        let count = doc.edits.len();
+        let mut text = format!(
+            "{count} {}",
+            if count == 1 {
+                tr("difference", "处差异")
+            } else {
+                tr("differences", "处差异")
+            }
+        );
+        if !self.content.prepared.anchors.is_empty() && !self.checked.read(cx).uses_index(cx) {
+            let included = doc.edits.iter().filter(|e| self.included(e, cx)).count();
+            if prefs(cx).chinese {
+                text.push_str(&format!("，已选 {included} 处"));
+            } else {
+                text.push_str(&format!(", {included} included"));
+            }
+        }
+        label(text).mr_2().text_color(palette(cx).muted)
+    }
+
+    fn version_header(&self, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let tr = language(cx);
+        let index = tr("Index", "暂存区");
+        let base = self.navigation.as_ref().and_then(|nav| nav.base.as_deref());
+        let (before, after, path) = match &self.content.source {
+            Origin::Change { staged, diff } => {
+                let before = if !*staged && !diff.staged_text.is_empty() {
+                    index
+                } else {
+                    base.unwrap_or("HEAD")
+                };
+                let after = if *staged {
+                    index
+                } else {
+                    tr("Working Tree", "工作区")
+                };
+                (before, after, self.content.title.as_str())
+            }
+            Origin::Commit { oid, path } => (
+                base.unwrap_or(tr("Parent", "父提交")),
+                short_oid(oid),
+                path.as_str(),
+            ),
+            _ => unreachable!(),
+        };
+        let mut right = h_flex().gap_2().min_w_0();
+        if let Origin::Change { diff, .. } = &self.content.source
+            && (diff.staged_text.is_empty() || diff.unstaged_text.is_empty())
+            && !self.checked.read(cx).uses_index(cx)
+        {
+            let checked = self.checked.read(cx);
+            let id = diff.file_id.clone();
+            let partial = checked.part(&id).is_some();
+            let all = !partial && checked.includes(&id);
+            let title = if all {
+                tr("Exclude file from commit", "从提交中排除此文件")
+            } else {
+                tr("Include file in commit", "在提交中包含此文件")
+            };
+            right = right.child(
+                Checkbox::new("include-file")
+                    .tooltip(title)
+                    .accessibility_label(title)
+                    .checked(all)
+                    .indeterminate(partial)
+                    .on_click(cx.listener(move |this, value, _, cx| {
+                        this.checked.update(cx, |checked, cx| {
+                            checked.set(&id, *value);
+                            cx.notify();
+                        });
+                    })),
+            );
+        }
+        right = right.child(label(after.to_owned())).child(div().flex_1());
+        if let Origin::Change { staged, diff } = &self.content.source {
+            right = right.child(self.change_controls(*staged, diff, cx));
+        }
+        h_flex()
+            .w_full()
+            .h(px(31.))
+            .flex_shrink_0()
+            .px_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(p.line)
+            .text_size(px(12.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(icon(Glyph::Lock).size(px(12.)))
+                    .child(label(before.to_owned()).flex_shrink_0())
+                    .child(
+                        label(path.to_owned())
+                            .ml_1()
+                            .text_color(p.muted)
+                            .text_ellipsis_start(),
+                    ),
+            )
+            .child(right.min_w(relative(0.48)).flex_shrink_0())
     }
 
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -485,9 +625,7 @@ impl Comparison {
                 _ => return,
             }
             if let Some(item) = this.matches.get(this.match_index) {
-                this.state.update(cx, |state, cx| {
-                    state.scroll_to_line(item.position().clone(), cx)
-                });
+                this.reveal(item.position().clone(), cx);
             }
             cx.notify();
         })
@@ -627,7 +765,7 @@ impl Comparison {
         .into_any_element()
     }
 
-    fn viewer(&self, cx: &Context<Self>) -> AnyElement {
+    fn viewer(&mut self, cx: &Context<Self>) -> AnyElement {
         let p = palette(cx);
         let tr = language(cx);
         if self.content.patch.is_empty() {
@@ -657,6 +795,9 @@ impl Comparison {
                 .child(self.content.patch.clone())
                 .into_any_element();
         }
+        if !prefs(cx).unified && self.content.prepared.document.is_some() {
+            return self.split_view(cx);
+        }
         let staged = matches!(self.content.source, Origin::Change { staged: true, .. });
         let positions = self.content.prepared.anchors.clone();
         let action = if staged {
@@ -680,6 +821,7 @@ impl Comparison {
             .text_color(p.editor.ink)
             .font_family(Region::Diff.font(cx))
             .text_size(px(13.))
+            .header_visible(self.content.prepared.document.is_none())
             .line_number(!prefs(cx).hide_numbers)
             .soft_wrap(prefs(cx).wrap)
             .hunk_separator(DiffHunkSeparator::Simple)
@@ -704,7 +846,14 @@ impl Comparison {
                 .xsmall()
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |this, cx| {
-                        this.hunk = index;
+                        this.change = this
+                            .content
+                            .prepared
+                            .document
+                            .as_ref()
+                            .map_or(index, |doc| {
+                                doc.edits.partition_point(|edit| edit.hunk < index)
+                            });
                         cx.emit(CompareEvent::Apply(
                             action,
                             vec![ChangeSelection::Hunk(index)],
@@ -734,15 +883,26 @@ impl Render for Comparison {
         }
         let unified = prefs(cx).unified;
         let image = self.content.pictures.is_some();
+        let document = self
+            .content
+            .prepared
+            .document
+            .as_ref()
+            .filter(|_| !image && !self.raw);
         let mut toolbar = h_flex()
-            .w_full()
-            .h(px(36.))
+            .h(px(38.))
+            .flex_shrink_0()
+            .mx(px(5.))
+            .mt(px(4.))
             .gap_1()
             .px_2()
-            .border_b_1()
-            .border_color(p.line)
-            .when(!image, |bar| {
-                bar.child(
+            .rounded(px(6.))
+            .bg(p.paper)
+            .border_1()
+            .border_color(p.line);
+        if !image {
+            toolbar = toolbar
+                .child(
                     tool(
                         "prev-change",
                         Glyph::ArrowUp,
@@ -757,32 +917,90 @@ impl Render for Comparison {
                         tr("Next change  F7", "下一处更改  F7"),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-                )
-            });
-        if let Origin::Change { staged, diff } = &self.content.source {
-            toolbar = toolbar.child(self.change_controls(*staged, diff, cx));
+                );
         }
-        toolbar = toolbar
-            .child(div().flex_1())
-            .when(!image, |bar| {
-                bar.child(
-                    tool("find-diff", Glyph::Search, tr("Find", "查找"))
-                        .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
+        let separator = || div().w(px(1.)).h(px(18.)).bg(p.line).mx_1();
+        if document.is_some()
+            && matches!(self.content.source, Origin::Change { .. })
+            && self.width > px(595.)
+        {
+            toolbar = toolbar.child(separator()).child(
+                tool(
+                    "edit-diff",
+                    Glyph::Pencil,
+                    tr("Edit Working Copy", "编辑工作区文件"),
                 )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(CompareEvent::Edit))),
+            );
+        }
+        if let Some(nav) = &self.navigation
+            && !self.content.patch.is_empty()
+            && self.width > px(470.)
+        {
+            let unit = if nav.count == 1 {
+                tr("file", "个文件")
+            } else {
+                tr("files", "个文件")
+            };
+            let files = format!("{}/{} {unit}", nav.index + 1, nav.count);
+            toolbar = toolbar
+                .child(separator())
                 .child(
                     tool(
-                        "expand-context",
-                        Glyph::UnfoldVertical,
-                        tr("Expand unchanged lines", "展开未更改行"),
+                        "prev-file",
+                        Glyph::ArrowLeft,
+                        tr("Previous File", "上一个文件"),
                     )
-                    .selected(prefs(cx).expand_context)
-                    .on_click(|_, w, cx| {
-                        let value = !prefs(cx).expand_context;
-                        cx.global_mut::<Settings>()
-                            .update_preferences(|p| p.expand_context = value);
-                        save_settings(w, cx);
-                        cx.refresh_windows();
-                    }),
+                    .disabled(nav.count < 2)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CompareEvent::File(false)))),
+                )
+                .child(label(files).text_color(p.accent))
+                .child(
+                    tool(
+                        "next-file",
+                        Glyph::ArrowRight,
+                        tr("Next File", "下一个文件"),
+                    )
+                    .disabled(nav.count < 2)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CompareEvent::File(true)))),
+                );
+        }
+        if !image {
+            let expanded = prefs(cx).expand_context;
+            toolbar = toolbar.child(separator()).child(
+                tool(
+                    "expand-context",
+                    if expanded {
+                        Glyph::FoldVertical
+                    } else {
+                        Glyph::UnfoldVertical
+                    },
+                    if expanded {
+                        tr("Collapse unchanged lines", "折叠未更改行")
+                    } else {
+                        tr("Expand unchanged lines", "展开未更改行")
+                    },
+                )
+                .selected(expanded)
+                .on_click(move |_, w, cx| {
+                    cx.global_mut::<Settings>()
+                        .update_preferences(|p| p.expand_context = !expanded);
+                    save_settings(w, cx);
+                    cx.refresh_windows();
+                }),
+            );
+        }
+        toolbar = toolbar.child(div().flex_1());
+        if let Some(doc) = document
+            && self.width > px(590.)
+        {
+            toolbar = toolbar.child(self.summary(doc, cx));
+        }
+        if !image {
+            toolbar = toolbar
+                .child(
+                    tool("find-diff", Glyph::Search, tr("Find", "查找"))
+                        .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
                 )
                 .child(
                     tool("wrap-diff", Glyph::TextWrap, tr("Wrap lines", "自动换行"))
@@ -796,46 +1014,50 @@ impl Render for Comparison {
                         }),
                 )
                 .child(
-                    tool(
-                        "switch-diff",
-                        if unified {
-                            Glyph::Columns2
-                        } else {
-                            Glyph::Rows2
-                        },
-                        if unified {
-                            tr("Switch to Split", "切换到双栏")
-                        } else {
-                            tr("Switch to Unified", "切换到单列")
-                        },
-                    )
-                    .on_click(move |_, w, cx| {
-                        cx.global_mut::<Settings>()
-                            .update_preferences(|p| p.unified = !unified);
-                        save_settings(w, cx);
-                        cx.refresh_windows();
-                    }),
-                )
-            })
-            .when(window.viewport_size().width > px(870.), |el| {
-                el.child(
-                    tool(
-                        "move-diff",
-                        if self.detached {
-                            Glyph::PanelTopOpen
-                        } else {
-                            Glyph::ExternalLink
-                        },
-                        if self.detached {
-                            tr("Move to Tab", "移回标签页")
-                        } else {
-                            tr("Move to Window", "移至独立窗口")
-                        },
-                    )
+                    h_flex()
+                        .border_1()
+                        .border_color(p.line)
+                        .rounded(px(5.))
+                        .p(px(1.))
+                        .children(
+                            [
+                                (false, Glyph::Columns2, tr("Split", "双栏")),
+                                (true, Glyph::Square, tr("Unified", "单列")),
+                            ]
+                            .into_iter()
+                            .map(|(single, glyph, title)| {
+                                let active = single == unified;
+                                tool(
+                                    if active { "active-diff" } else { "switch-diff" },
+                                    glyph,
+                                    title,
+                                )
+                                .w(px(36.))
+                                .selected(active)
+                                .on_click(move |_, w, cx| {
+                                    if !active {
+                                        cx.global_mut::<Settings>()
+                                            .update_preferences(|p| p.unified = single);
+                                        save_settings(w, cx);
+                                        cx.refresh_windows();
+                                    }
+                                })
+                            }),
+                        ),
+                );
+        }
+        if window.viewport_size().width > px(870.) {
+            let (glyph, title) = if self.detached {
+                (Glyph::PanelTopOpen, tr("Move to Tab", "移回标签页"))
+            } else {
+                (Glyph::ExternalLink, tr("Move to Window", "移至独立窗口"))
+            };
+            toolbar = toolbar.child(
+                tool("move-diff", glyph, title)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(CompareEvent::Move))),
-                )
-            })
-            .child(self.more(cx));
+            );
+        }
+        toolbar = toolbar.child(self.more(cx));
         let mut body = v_flex()
             .size_full()
             .min_w_0()
@@ -853,9 +1075,18 @@ impl Render for Comparison {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 if event.keystroke.key == "escape" && this.find.is_some() {
                     this.hide_search(w, cx);
+                } else if this.focus.is_focused(w)
+                    && !prefs(cx).unified
+                    && !this.raw
+                    && this.content.prepared.document.is_some()
+                {
+                    this.split_key(event, cx);
                 }
             }))
             .child(toolbar);
+        if document.is_some() || matches!(self.content.source, Origin::Change { .. }) {
+            body = body.child(self.version_header(cx));
+        }
         if let Some(input) = &self.find {
             body = body.child(
                 h_flex()
@@ -880,8 +1111,22 @@ impl Render for Comparison {
                     ),
             );
         }
+        let owner = cx.weak_entity();
+        let width = self.width;
         body.child(
             div()
+                .on_children_prepainted(move |children, w, _| {
+                    let actual = children[0].size.width;
+                    if actual != width {
+                        let owner = owner.clone();
+                        w.on_next_frame(move |_, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.width = actual;
+                                cx.notify();
+                            });
+                        });
+                    }
+                })
                 .w_full()
                 .flex_1()
                 .min_h_0()

@@ -122,6 +122,8 @@ cargo xtask package-macos
 
 Find the app in `target/macos/Bushlark.app` and the DMG, `SHA256SUMS` and local Homebrew cask in `target/macos/<version>/`. The tool collects dependency licenses, checks the arm64 binary and ad hoc signature, launches the signed app in a hidden window, and verifies the disk image. The bundle requires macOS 13.3 or later. See the [acceptance record](docs/features/2026-11-30-MacOSClient/overview.md) for the tested configuration.
 
+When publishing a DMG online, offer the complete corresponding source for that build at no extra charge alongside the download. Include the scripts used to build and install it. See [GPLv3 section 6](LICENSE).
+
 ## Verification
 
 ```sh
@@ -138,6 +140,10 @@ The last command drives hidden native windows against isolated temporary Git rep
 - [Architecture](docs/architecture/ARCHITECTURE.md), [technology choices](docs/architecture/ANALYSIS.md) and [client acceptance record](docs/features/2026-11-30-MacOSClient/overview.md)
 - [Contributing guidelines](AGENTS.md) and [issue tracker](https://github.com/YangsonHung/bushlark/issues/new)
 
-Git interactions draw on [Rebased](https://github.com/DetachHead/rebased), [OpenIDEA](https://github.com/l0ng-ai/openidea) and [Winc](https://github.com/DEEIX-AI/Winc). Original Bushlark source is licensed under [Apache 2.0](LICENSE). The application bundle includes third-party notices and corresponding source for MPL-covered dependencies in `Contents/Resources/licenses/`.
+Bushlark's original source code is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). For earlier releases, see the `LICENSE` file at the corresponding Git tag.
+
+Third-party code, fonts, and icons retain their own licenses. The application bundle includes license notices and corresponding source for MPL-covered dependencies in `Contents/Resources/licenses/`.
+
+Git interactions draw on [Rebased](https://github.com/DetachHead/rebased), [OpenIDEA](https://github.com/l0ng-ai/openidea) and [Winc](https://github.com/DEEIX-AI/Winc).
 
 [File icons](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)

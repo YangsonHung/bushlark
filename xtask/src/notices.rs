@@ -340,7 +340,7 @@ See the [Mozilla Public License 2.0](mpl-2.0.txt).
             );
             writeln!(
                 notice,
-                "\nDistributed under the [Apache License 2.0](bushlark.txt)."
+                "\nDistributed under the [Apache License 2.0](apache-2.0.txt)."
             )?;
         }
         for (path, filename) in files {

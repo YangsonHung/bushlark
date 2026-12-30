@@ -122,6 +122,8 @@ cargo xtask package-macos
 
 打包后可直接使用 `target/macos/Bushlark.app`，也可在 `target/macos/<版本号>/` 取得 DMG、`SHA256SUMS` 和本地 Homebrew cask。打包工具收集依赖许可证，检查 arm64 可执行文件和临时签名，在隐藏窗口中验证应用启动，再校验磁盘映像。安装包要求 macOS 13.3 或更高版本，已验证环境见[客户端验收](docs/features/2026-11-30-MacOSClient/overview.md)。
 
+在线发布 DMG 时，请在下载处同时提供该构建的完整对应源码，包括构建和安装所用的脚本，且不额外收费。详见 [GPLv3 第 6 条](LICENSE)。
+
 ## 验证
 
 ```sh
@@ -138,6 +140,10 @@ cargo xtask verify-native
 - [技术架构](docs/architecture/ARCHITECTURE.md)、[技术选型](docs/architecture/ANALYSIS.md)、[客户端功能和验收边界](docs/features/2026-11-30-MacOSClient/overview.md)
 - [项目协作规则](AGENTS.md)、[提交问题](https://github.com/YangsonHung/bushlark/issues/new)
 
-工作流参考 [Rebased](https://github.com/DetachHead/rebased)、[OpenIDEA](https://github.com/l0ng-ai/openidea) 和 [Winc](https://github.com/DEEIX-AI/Winc)。Bushlark 自有源码采用 [Apache 2.0](LICENSE)。第三方许可与适用 MPL 的依赖源码随应用放在 `Contents/Resources/licenses/`。
+Bushlark 自有源码采用 [GNU 通用公共许可证第 3 版](LICENSE)，仅适用第 3 版（`GPL-3.0-only`）。历史版本的许可见对应 Git 标签下的 `LICENSE` 文件。
+
+第三方代码、字体和图标保留各自的许可证。应用包的 `Contents/Resources/licenses/` 目录包含许可声明和适用 MPL 的依赖源码。
+
+工作流参考 [Rebased](https://github.com/DetachHead/rebased)、[OpenIDEA](https://github.com/l0ng-ai/openidea) 和 [Winc](https://github.com/DEEIX-AI/Winc)。
 
 [文件图标](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)

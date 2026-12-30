@@ -152,6 +152,7 @@ fn assemble_app(project: &Path, binary: &Path, app: &Path) -> Result<()> {
         "vscode-icons.txt",
         "inter.txt",
         "jetbrains-mono.txt",
+        "apache-2.0.txt",
         "mpl-2.0.txt",
     ] {
         fs::copy(

@@ -3,8 +3,8 @@ members = ["crates/bushlark-core", "xtask"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
-license = "Apache-2.0"
+version = "0.5.0"
+license = "GPL-3.0-only"
 
 [package]
 name = "bushlark"

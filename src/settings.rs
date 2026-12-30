@@ -108,6 +108,7 @@ pub struct Recent {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RepositoryPrefs {
+    pub rail: crate::workbench::rail::RailLayout,
     pub bookmarks: BTreeSet<String>,
     pub favorites: BTreeSet<String>,
     pub lists: BTreeMap<String, BTreeSet<String>>,

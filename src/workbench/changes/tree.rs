@@ -417,19 +417,19 @@ impl Workbench {
             })
             .group("change-row")
             .gap(px(5.))
-            .pl(px(5. + node.depth as f32 * 17.))
-            .pr(px(6.))
-            .h(px(25.))
+            .pl(px(3. + node.depth as f32 * 19.))
+            .pr(px(4.))
+            .h(px(24.))
             .w_full()
             .cursor_pointer()
             .when_else(
                 selected,
                 |el| {
                     el.bg(p.accent_light)
-                        .when(first, |el| el.rounded_t(px(5.)))
-                        .when(last, |el| el.rounded_b(px(5.)))
+                        .when(first, |el| el.rounded_t(px(4.)))
+                        .when(last, |el| el.rounded_b(px(4.)))
                 },
-                |el| el.rounded(px(5.)).hover(|s| s.bg(p.hover)),
+                |el| el.rounded(px(4.)).hover(|s| s.bg(p.hover)),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.select_change(&rows, i, e.modifiers(), w, cx);
@@ -488,7 +488,7 @@ impl Workbench {
                         .flex_shrink_0()
                         .when(node.depth == 0, |el| el.font_weight(FontWeight::SEMIBOLD)),
                 )
-                .child(key_label(caption, cx).flex_shrink_0());
+                .child(label(caption).text_color(p.muted).flex_shrink_0());
             let list = group.list.clone();
             if group.layer == Layer::Checked {
                 let target = list.clone();
@@ -550,7 +550,11 @@ impl Workbench {
         if prefs(cx).flat_changes
             && let Some((parent, _)) = file.path.rsplit_once('/')
         {
-            row = row.child(key_label(parent.to_owned(), cx).text_ellipsis_start());
+            row = row.child(
+                label(parent.to_owned())
+                    .text_color(p.muted)
+                    .text_ellipsis_start(),
+            );
         }
         if self.checked.read(cx).part(&file.id).is_some() || has_index(file) && has_worktree(file) {
             row = row.child(icon(Glyph::ListChecks).size(px(13.)).text_color(p.accent));
@@ -636,7 +640,9 @@ impl Workbench {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .px(px(6.))
+            .px(px(12.))
+            .pt(px(3.))
+            .pb(px(4.))
             .track_focus(&self.changes_focus)
             .key_context("ChangedFiles")
             .on_key_down(cx.listener(move |this, e, w, cx| this.change_keys(&keys, e, w, cx)));

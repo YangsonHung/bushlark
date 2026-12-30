@@ -111,7 +111,6 @@ impl Workbench {
 
     pub(super) fn update_panel(&self, w: &mut Window, cx: &mut Context<Self>) {
         match self.panel {
-            Panel::Files => self.read_files(w, cx),
             Panel::Shelves => self.query(
                 w,
                 cx,

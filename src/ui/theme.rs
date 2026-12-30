@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::{self, Colorize, Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{App, Global, Hsla, SharedString, WindowAppearance, rgb};
+use gpui_kit::{App, Global, Hsla, SharedString, WindowAppearance, px, rgb};
 use serde_json::json;
 
 use crate::settings::{Appearance, ColorOverrides, appearance_prefs};
@@ -135,7 +135,7 @@ impl Appearance {
     pub fn customized(self, colors: ColorOverrides) -> Palette {
         let surface = color(colors.background.unwrap_or(match self {
             Self::Dark => 0x191c21,
-            Self::Light => 0xf5f7fa,
+            Self::Light => 0xffffff,
         }));
         let strongest = contrasting_ink(surface);
         let light = strongest == Hsla::black();
@@ -151,9 +151,13 @@ impl Appearance {
                 surface.blend(strongest.invert().opacity(alpha))
             }
         };
-        let chrome = layer(tint, if light { 0.055 } else { 0.095 });
+        let chrome = if light {
+            layer(color(0x344466), 0.11)
+        } else {
+            layer(tint, 0.095)
+        };
         let paper = if light {
-            surface.blend(Hsla::white().opacity(0.78))
+            layer(color(0x344466), 0.04)
         } else {
             layer(color(0xd7e6ff), 0.05)
         };
@@ -381,5 +385,9 @@ pub fn apply_appearance(cx: &mut App) {
     } else {
         WindowAppearance::Dark
     }));
-    Theme::update(cx, |theme| theme.apply_config(&Rc::new(config)));
+    Theme::update(cx, |theme| {
+        theme.apply_config(&Rc::new(config));
+        theme.notification.margins.right = px(48.);
+        theme.notification.margins.top = px(128.);
+    });
 }

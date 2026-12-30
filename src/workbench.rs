@@ -1,6 +1,7 @@
 mod blame;
 mod changes;
 mod diff;
+mod dock;
 mod file_tree;
 mod files;
 mod history;
@@ -9,15 +10,17 @@ mod layout;
 mod merge;
 mod operations;
 mod push;
+pub(crate) mod rail;
 mod rebase;
 mod references;
+mod search;
 mod selection;
 mod tabs;
+mod terminal;
 mod tools;
 mod watch;
 
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -35,10 +38,12 @@ use gpui_kit::*;
 
 use crate::settings::{Settings, appearance_prefs, language, save_settings};
 use crate::ui::head_label;
+use dock::TerminalTabs;
 use files::Files;
 use history::History;
+use rail::{Tool, ToolRail};
 use selection::CommitSelection;
-use tabs::{Detached, Document};
+use tabs::{Detached, Document, LogTab};
 use watch::watch_repository;
 
 pub enum WorkbenchEvent {
@@ -78,12 +83,17 @@ impl RepositoryData {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Changes,
-    Files,
-    Branches,
     Stashes,
     Worktrees,
     Shelves,
     Remotes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompactPane {
+    Tools,
+    Branches,
+    Details,
 }
 
 pub struct Workbench {
@@ -96,8 +106,15 @@ pub struct Workbench {
     pub focus: FocusHandle,
     data: RepositoryData,
     panel: Panel,
-    sidebar: bool,
+    rail: ToolRail,
+    terminals: TerminalTabs,
+    notifications_open: bool,
+    activity_from: usize,
+    console_scroll: ScrollHandle,
+    wrap_console: bool,
+    branches_open: Option<bool>,
     inspector: bool,
+    compact_pane: CompactPane,
     refreshing: bool,
     refresh_pending: bool,
     _watch: Task<()>,
@@ -122,10 +139,13 @@ pub struct Workbench {
     changes_focus: FocusHandle,
     changes_scroll: UniformListScrollHandle,
     file_focus: FocusHandle,
-    collapsed: HashSet<String>,
+    branch_folders: references::BranchFolders,
+    filtered_folders: Option<references::BranchFolders>,
     branch_filter: Entity<InputState>,
     files: Entity<Files>,
     log: History,
+    log_tabs: Vec<LogTab>,
+    active_log: usize,
     tabs: Vec<Document>,
     active_tab: Option<usize>,
     detached: Option<Entity<Detached>>,
@@ -151,6 +171,11 @@ impl Workbench {
             .to_string_lossy()
             .into_owned();
         let branch = head_label(&summary.head);
+        let rail = ToolRail::new(
+            cx.global::<Settings>().repositories[session.root()]
+                .rail
+                .clone(),
+        );
         let status = WorktreeSnapshot {
             worktree_id: summary.worktree_id,
             head: summary.head,
@@ -161,7 +186,7 @@ impl Workbench {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(5)
-                .placeholder(tr("Commit message", "提交说明"))
+                .placeholder(tr("Commit Message", "提交说明"))
         });
         let file_filter = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe(&file_filter, |this, _, event: &InputEvent, cx| {
@@ -170,18 +195,18 @@ impl Workbench {
             }
         })
         .detach();
-        let branch_filter = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr("Search branches and tags", "搜索分支和标签"))
-        });
-        cx.subscribe(&branch_filter, |_, _, event: &InputEvent, cx| {
+        let branch_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Branch or tag", "分支或标签")));
+        cx.subscribe(&branch_filter, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify()
+                this.filtered_folders = (!input.read(cx).value().is_empty())
+                    .then(|| references::BranchFolders::all(true));
+                cx.notify();
             }
         })
         .detach();
         let log = History::new(window, cx);
-        let files = cx.new(|cx| Files::new(window, cx));
+        let files = cx.new(|cx| Files::new(session.root(), window, cx));
         cx.subscribe_in(&files, window, Self::file_event).detach();
         let root = session.root().to_owned();
         let git_dir = common_dir.clone();
@@ -230,13 +255,13 @@ impl Workbench {
             chinese = appearance_prefs(cx).chinese;
             let tr = language(cx);
             this.log.search.update(cx, |field, cx| {
-                field.set_placeholder(tr("Text or hash", "提交信息或哈希"), w, cx)
+                field.set_placeholder(tr("Text or hash", "文本或哈希"), w, cx)
             });
             this.message.update(cx, |field, cx| {
-                field.set_placeholder(tr("Commit message", "提交说明"), w, cx)
+                field.set_placeholder(tr("Commit Message", "提交说明"), w, cx)
             });
             this.branch_filter.update(cx, |field, cx| {
-                field.set_placeholder(tr("Search branches and tags", "搜索分支和标签"), w, cx)
+                field.set_placeholder(tr("Branch or tag", "分支或标签"), w, cx)
             });
             cx.notify();
         })
@@ -276,8 +301,15 @@ impl Workbench {
                 operation: None,
             },
             panel: Panel::Changes,
-            sidebar: true,
+            rail,
+            terminals: TerminalTabs::default(),
+            notifications_open: false,
+            activity_from: 1,
+            console_scroll: ScrollHandle::new(),
+            wrap_console: true,
+            branches_open: None,
             inspector: true,
+            compact_pane: CompactPane::Tools,
             refreshing: false,
             refresh_pending: false,
             _watch: watch,
@@ -302,10 +334,13 @@ impl Workbench {
             changes_focus: cx.focus_handle(),
             changes_scroll: UniformListScrollHandle::new(),
             file_focus: cx.focus_handle(),
-            collapsed: HashSet::new(),
+            branch_folders: references::BranchFolders::default(),
+            filtered_folders: None,
             branch_filter,
             files,
             log,
+            log_tabs: vec![LogTab::default()],
+            active_log: 0,
             tabs: vec![],
             active_tab: None,
             detached: None,
@@ -541,8 +576,9 @@ impl Workbench {
             cx.notify();
         });
         if data.operation.as_ref().is_some_and(|op| op.conflicted) {
-            self.sidebar = true;
+            self.rail.show(Tool::Commit);
             self.panel = Panel::Changes;
+            self.compact_pane = CompactPane::Tools;
         }
         self.data = data;
         self.snapshot_id += 1;
@@ -550,6 +586,7 @@ impl Workbench {
             self.load_log(false, window, cx);
         }
         self.update_panel(window, cx);
+        self.read_files(window, cx);
         self.refresh_comparisons(window, cx);
     }
 }

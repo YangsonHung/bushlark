@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
+use bushlark_core::{CommitDetails, StoredSource};
 use gpui_kit::component::{
-    Selectable, Sizable,
+    Disableable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
-    menu::{ContextMenuExt, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     resizable::{resizable_panel, v_resizable},
     v_flex,
 };
@@ -61,6 +62,12 @@ impl Workbench {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.log.collapsed.remove(&path) {
                             this.log.collapsed.insert(path.clone());
+                            if let Some(file) = this.log.details.as_ref().and_then(|details| {
+                                this.log.file.and_then(|i| details.files.get(i))
+                            }) && std::path::Path::new(&file.path).starts_with(&path)
+                            {
+                                this.log.file = None;
+                            }
                         }
                         cx.notify();
                     }))
@@ -169,7 +176,7 @@ impl Workbench {
                             tr("Apply Selected Changes…", "应用所选更改…"),
                             move |this, w, cx| {
                                 this.choose_stored_files(
-                                    bushlark_core::StoredSource::Commit {
+                                    StoredSource::Commit {
                                         oid: from.clone(),
                                         reverse: false,
                                     },
@@ -184,7 +191,7 @@ impl Workbench {
                             tr("Reverse Selected Changes…", "反向应用所选更改…"),
                             move |this, w, cx| {
                                 this.choose_stored_files(
-                                    bushlark_core::StoredSource::Commit {
+                                    StoredSource::Commit {
                                         oid: reverse.clone(),
                                         reverse: true,
                                     },
@@ -277,17 +284,16 @@ impl Workbench {
         cx.stop_propagation();
     }
 
-    pub(in crate::workbench) fn details_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn detail_files(&self, details: &CommitDetails, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
-        let p = palette(cx);
         let flat = prefs(cx).flat_files;
-        let Some(details) = self.log.details.as_ref() else {
-            return v_flex().size_full().bg(p.surface).into_any_element();
-        };
+        if details.files.is_empty() {
+            return self.detail_placeholder(tr("No changed files", "没有更改的文件"), cx);
+        }
         let rows = Rc::new(file_tree(
             details.files.iter().map(|file| file.path.as_str()),
             flat,
-            &self.log.collapsed,
+            |path| !self.log.collapsed.contains(path),
         ));
         let owner = cx.weak_entity();
         let entries = rows.clone();
@@ -313,6 +319,20 @@ impl Workbench {
         })
         .track_scroll(&self.log.files_scroll)
         .size_full();
+        div()
+            .size_full()
+            .px_1()
+            .track_focus(&self.file_focus)
+            .on_key_down(cx.listener(move |this, key: &KeyDownEvent, w, cx| {
+                this.detail_key(&rows, key, w, cx)
+            }))
+            .child(files)
+            .into_any_element()
+    }
+
+    fn detail_metadata(&self, details: &CommitDetails, cx: &Context<Self>) -> AnyElement {
+        let tr = language(cx);
+        let p = palette(cx);
         let hash = details.oid.clone();
         let mut metadata = v_flex()
             .w_full()
@@ -320,8 +340,7 @@ impl Workbench {
             .gap_1()
             .child(
                 div()
-                    .font_family(Region::Diff.font(cx))
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .child(details.message.trim_end().to_owned()),
             )
             .child(
@@ -332,6 +351,7 @@ impl Workbench {
                             .ghost()
                             .small()
                             .label(short_oid(&hash).to_owned())
+                            .tooltip(tr("Copy revision", "复制提交哈希"))
                             .on_click(move |_, _, cx| copy_text(hash.clone(), cx)),
                     )
                     .child(label(details.author_name.clone())),
@@ -409,63 +429,184 @@ impl Workbench {
                     ),
             );
         }
+        metadata.into_any_element()
+    }
+
+    fn detail_placeholder(&self, text: &'static str, cx: &App) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(palette(cx).muted)
+            .text_size(px(13.))
+            .px_2()
+            .child(div().w_full().text_center().child(text))
+            .into_any_element()
+    }
+
+    fn detail_toolbar(&self, cx: &Context<Self>) -> Div {
+        let tr = language(cx);
+        let flat = prefs(cx).flat_files;
+        let details = self.log.details.as_ref();
+        let can_diff = details.is_some_and(|details| !details.files.is_empty());
+        let folders = !flat
+            && details
+                .is_some_and(|details| details.files.iter().any(|file| file.path.contains('/')));
+        let action = |id: &'static str, glyph, hint: &'static str| {
+            tool(id, glyph, hint)
+                .with_size(px(21.))
+                .size(px(23.))
+                .rounded(px(5.))
+                .accessibility_label(hint)
+        };
+        h_flex()
+            .h(px(36.))
+            .w_full()
+            .px(px(7.))
+            .gap(px(2.))
+            .flex_shrink_0()
+            .text_color(palette(cx).muted)
+            .child(
+                action(
+                    "inspect-diff",
+                    Glyph::ArrowLeftRight,
+                    tr("Show Diff", "显示差异"),
+                )
+                .disabled(!can_diff)
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if let Some(index) = this.log.file {
+                        this.open_commit_file(index, w, cx);
+                    } else if let Some(oid) = this.log.selected_oid() {
+                        this.open_commit_patch(oid, w, cx);
+                    }
+                })),
+            )
+            .child(
+                action(
+                    "inspect-revert",
+                    Glyph::Undo2,
+                    tr("Revert Selected Changes…", "还原所选更改…"),
+                )
+                .disabled(!can_diff || self.log.file.is_none() || self.busy.is_some())
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let Some(details) = &this.log.details else {
+                        return;
+                    };
+                    let Some(file) = this.log.file.and_then(|i| details.files.get(i)) else {
+                        return;
+                    };
+                    this.choose_stored_files(
+                        StoredSource::Commit {
+                            oid: details.oid.clone(),
+                            reverse: true,
+                        },
+                        Some(file.old_path.as_ref().unwrap_or(&file.path).clone()),
+                        w,
+                        cx,
+                    );
+                })),
+            )
+            .child(
+                action("flatten", Glyph::Eye, tr("View Options", "视图选项")).dropdown_menu(
+                    move |mut menu, _, _| {
+                        for (title, value) in [
+                            (tr("Group by directory", "按目录分组"), false),
+                            (tr("Flatten file tree", "平铺显示文件"), true),
+                        ] {
+                            menu = menu.item(
+                                PopupMenuItem::new(title).checked(flat == value).on_click(
+                                    move |_, w, cx| {
+                                        cx.global_mut::<Settings>()
+                                            .update_preferences(|p| p.flat_files = value);
+                                        save_settings(w, cx);
+                                        cx.refresh_windows();
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    },
+                ),
+            )
+            .child(div().flex_1())
+            .child(
+                action(
+                    "expand-details",
+                    Glyph::ChevronsUpDown,
+                    tr("Expand All", "全部展开"),
+                )
+                .disabled(!folders || self.log.collapsed.is_empty())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.log.collapsed.clear();
+                    cx.notify();
+                })),
+            )
+            .child(
+                action(
+                    "collapse-details",
+                    Glyph::ChevronsDownUp,
+                    tr("Collapse All", "全部折叠"),
+                )
+                .disabled(!folders)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(details) = &this.log.details {
+                        let rows =
+                            file_tree(details.files.iter().map(|f| f.path.as_str()), false, |_| {
+                                true
+                            });
+                        this.log.collapsed = rows
+                            .into_iter()
+                            .filter_map(|row| match row {
+                                TreeRow::Folder { path, .. } => Some(path),
+                                TreeRow::File { .. } => None,
+                            })
+                            .collect();
+                        this.log.file = None;
+                        cx.notify();
+                    }
+                })),
+            )
+    }
+
+    pub(in crate::workbench) fn details_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tr = language(cx);
+        let p = palette(cx);
+        let (files, metadata) = if let Some(details) = &self.log.details {
+            (
+                self.detail_files(details, cx),
+                self.detail_metadata(details, cx),
+            )
+        } else {
+            (
+                self.detail_placeholder(
+                    tr("Select a commit to view changes", "选择提交以查看更改"),
+                    cx,
+                ),
+                self.detail_placeholder(tr("Commit details", "提交详情"), cx),
+            )
+        };
         let tree = v_flex()
             .size_full()
-            .track_focus(&self.file_focus)
-            .on_key_down(cx.listener(move |this, key: &KeyDownEvent, w, cx| {
-                this.detail_key(&rows, key, w, cx)
-            }))
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .h(px(40.))
-                    .px_2()
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(
-                        label(if details.files.len() == 1 {
-                            tr("1 file", "1 个文件").to_owned()
-                        } else {
-                            format!("{} {}", details.files.len(), tr("files", "个文件"))
-                        })
-                        .flex_1(),
-                    )
-                    .child(
-                        tool(
-                            "flatten",
-                            Glyph::ListTree,
-                            tr("Group by directory", "按目录分组"),
-                        )
-                        .selected(!flat)
-                        .on_click(move |_, w, cx| {
-                            cx.global_mut::<Settings>()
-                                .update_preferences(|p| p.flat_files = !flat);
-                            save_settings(w, cx);
-                            cx.refresh_windows();
-                        }),
-                    )
-                    .child(
-                        tool("inspect-diff", Glyph::FileDiff, tr("Show Diff", "显示差异"))
-                            .on_click(cx.listener(|this, _, w, cx| this.open_selected_diff(w, cx))),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().p_1().child(files));
+            .child(self.detail_toolbar(cx))
+            .child(div().flex_1().min_h_0().child(files));
         div()
             .size_full()
             .font_family(Region::Details.font(cx))
-            .bg(p.surface)
+            .bg(p.paper)
             .border_l_1()
             .border_color(p.line)
             .child(
                 v_resizable("details")
                     .child(
                         resizable_panel()
+                            .flex_basis(relative(0.7))
                             .size_range(px(100.)..px(1800.))
                             .child(tree),
                     )
                     .child(
                         resizable_panel()
-                            .size(px(270.))
+                            .flex_basis(relative(0.3))
                             .size_range(px(84.)..px(1200.))
                             .child(
                                 div()

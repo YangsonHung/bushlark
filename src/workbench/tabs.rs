@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use bushlark_core::{
-    ChangeAction, CommandError, ConflictFile, FileRevision, HistoryRef, Whitespace, WorkingCopy,
-    WorktreeSession,
+    ChangeAction, CommandError, ConflictFile, FileRevision, HistoryFilters, HistoryRef, Whitespace,
+    WorkingCopy, WorktreeSession,
 };
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, WindowExt,
+    Disableable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Editor, EditorState},
@@ -26,12 +26,20 @@ use super::{
 use crate::settings::{Settings, language, prefs, save_settings};
 use crate::shortcuts::CloseTab;
 use crate::ui::{
-    copy_text,
     form::Form,
     icon, label, short_oid,
     theme::{Region, palette},
     tool,
 };
+
+#[derive(Default)]
+pub(super) struct LogTab {
+    filters: HistoryFilters,
+    scope: Option<String>,
+    bookmarks_only: bool,
+    query: SharedString,
+    selected: Option<(usize, String)>,
+}
 
 pub(super) enum Document {
     Index {
@@ -44,11 +52,12 @@ pub(super) enum Document {
     },
     Diff(Entity<Comparison>),
     Snapshot {
-        title: String,
+        file: FileRevision,
         editor: Entity<EditorState>,
     },
     Picture {
-        title: String,
+        path: String,
+        revision: Option<String>,
         image: Arc<Image>,
     },
     Blame(Entity<Blame>),
@@ -61,7 +70,6 @@ pub(super) enum Document {
         editor: Entity<MergeEditor>,
     },
     Rebase(Entity<RebaseEditor>),
-    Console,
 }
 
 impl Document {
@@ -81,12 +89,15 @@ impl Document {
             Self::Branches { title, .. } => title.clone(),
             Self::Diff(view) => view.read(cx).content.title.clone(),
             Self::Index { title, .. } => format!("{}  {title}", tr("Index", "暂存区")),
-            Self::Snapshot { title, .. } | Self::Picture { title, .. } => title.clone(),
+            Self::Snapshot { file, .. } => format!("{}  {}", file.path, short_oid(&file.oid)),
+            Self::Picture { path, revision, .. } => match revision {
+                Some(oid) => format!("{path}  {}", short_oid(oid)),
+                None => path.clone(),
+            },
             Self::Blame(view) => format!("{}  {}", tr("Blame", "注释"), view.read(cx).current.path),
             Self::Edit { file, .. } => format!("{}  {}", tr("Edit", "编辑"), file.path),
             Self::Merge { file, .. } => format!("{}  {}", tr("Merge", "合并"), file.path),
             Self::Rebase(_) => tr("Interactive Rebase", "交互式变基").into(),
-            Self::Console => tr("Console", "控制台").into(),
         }
     }
     pub(super) fn needs_confirmation(&self, cx: &App) -> bool {
@@ -128,6 +139,7 @@ impl Workbench {
             return;
         };
         self.active_tab = Some(index);
+        self.compact_pane = super::CompactPane::Tools;
         match tab {
             Document::Diff(view) => view.update(cx, |v, cx| v.focus(window, cx)),
             Document::Edit { editor, .. } => editor.focus_handle(cx).focus(window, cx),
@@ -147,6 +159,58 @@ impl Workbench {
     pub(super) fn show_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = None;
         self.log.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn new_log_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.log_tabs.push(LogTab::default());
+        self.activate_log(self.log_tabs.len() - 1, w, cx);
+        self.show_log(w, cx);
+    }
+
+    fn activate_log(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active_log == index {
+            return;
+        }
+        self.log_tabs[self.active_log] = LogTab {
+            filters: std::mem::take(&mut self.log.filters),
+            scope: self.log.scope.take(),
+            bookmarks_only: self.log.bookmarks_only,
+            query: self.log.search.read(cx).value(),
+            selected: self
+                .log
+                .restore_selection
+                .take()
+                .or_else(|| self.log.selected.zip(self.log.selected_oid())),
+        };
+        self.active_log = index;
+        let next = std::mem::take(&mut self.log_tabs[index]);
+        self.log.filters = next.filters;
+        self.log.scope = next.scope.filter(|id| {
+            id.starts_with("revision:") || self.data.references.iter().any(|r| r.id == *id)
+        });
+        self.log.bookmarks_only = next.bookmarks_only;
+        self.log
+            .search
+            .update(cx, |input, cx| input.set_value(next.query, w, cx));
+        self.log.page = None;
+        self.log.details = None;
+        self.log.identity = None;
+        self.log.file = None;
+        self.log.selected = None;
+        self.log.compare = None;
+        self.log.restore_selection = next.selected;
+        self.log.scroll = UniformListScrollHandle::new();
+        self.load_log(false, w, cx);
+    }
+
+    pub(super) fn close_log_tab(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active_log == index {
+            self.activate_log(index - 1, w, cx);
+        } else if index < self.active_log {
+            self.active_log -= 1;
+        }
+        self.log_tabs.remove(index);
         cx.notify();
     }
 
@@ -228,29 +292,66 @@ impl Workbench {
             .id("tab-bar")
             .overflow_x_scroll()
             .w_full()
-            .h(px(40.))
-            .px_2()
+            .h(px(39.))
+            .px(px(6.))
             .flex_shrink_0()
             .gap_1()
-            .bg(p.surface)
-            .border_b_1()
-            .border_color(p.line)
-            .child(
-                Button::new("tab-log")
-                    .small()
-                    .ghost()
-                    .selected(self.active_tab.is_none())
-                    .icon(icon(Glyph::GitGraph))
-                    .child(
-                        label(format!(
-                            "{}: {}",
-                            tr("Log", "提交记录"),
-                            self.scope_name(cx)
-                        ))
-                        .max_w(px(160.)),
+            .children(self.log_tabs.iter().enumerate().map(|(index, tab)| {
+                let current = self.active_log == index;
+                let active = current && self.active_tab.is_none();
+                let scope = if current {
+                    self.scope_name(cx)
+                } else {
+                    self.log_title(tab.scope.as_deref(), tab.filters.all_branches, cx)
+                };
+                let title = format!("{}: {scope}", tr("Log", "提交记录"));
+                let id = if index == 0 {
+                    ElementId::from("tab-log")
+                } else {
+                    ("tab-log", index).into()
+                };
+                h_flex()
+                    .id(id)
+                    .role(Role::Tab)
+                    .aria_label(title.clone())
+                    .aria_selected(active)
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .px(px(7.))
+                    .gap(px(6.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if active { p.line } else { transparent_black() })
+                    .cursor_pointer()
+                    .when_else(
+                        active,
+                        |el| el.bg(p.hover),
+                        |el| el.hover(|el| el.bg(p.hover)),
                     )
-                    .on_click(cx.listener(|this, _, w, cx| this.show_log(w, cx))),
-            )
+                    .child(icon(Glyph::GitBranch).size(px(14.)).text_color(p.muted))
+                    .child(label(title).max_w(px(190.)).text_size(px(13.)))
+                    .when(index > 0, |el| {
+                        el.child(
+                            tool(
+                                ("close-log", index),
+                                Glyph::X,
+                                tr("Close Log Tab", "关闭日志标签页"),
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.close_log_tab(index, w, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.activate_log(index, w, cx);
+                        this.show_log(w, cx);
+                    }))
+                    .test_support()
+            }))
             .children(self.tabs.iter().enumerate().map(|(i, tab)| {
                 let active = self.active_tab == Some(i);
                 let glyph = match tab {
@@ -266,7 +367,6 @@ impl Workbench {
                     Document::Edit { .. } => Glyph::FilePen,
                     Document::Merge { .. } => Glyph::GitMerge,
                     Document::Rebase(_) => Glyph::ListOrdered,
-                    Document::Console => Glyph::Terminal,
                 };
                 h_flex()
                     .id(("tab", i))
@@ -303,7 +403,7 @@ impl Workbench {
 
     pub(super) fn active_document(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(active) = self.active_tab else {
-            return self.log_view(w, cx);
+            return self.log_workspace(w, cx);
         };
         if let Some(saving) = self.saving_editor
             && self.tabs[active].editor_id() == Some(saving)
@@ -399,55 +499,6 @@ impl Workbench {
                     .into_any_element()
             }
             Document::Blame(view) => view.clone().into_any_element(),
-            Document::Console => {
-                let tr = language(cx);
-                let text = self.console.join("\n");
-                v_flex()
-                    .size_full()
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap_1()
-                            .px_2()
-                            .h(px(32.))
-                            .child(
-                                tool("copy-console", Glyph::Copy, tr("Copy", "复制"))
-                                    .on_click(move |_, _, cx| copy_text(text.clone(), cx)),
-                            )
-                            .child(
-                                tool("clear-console", Glyph::Eraser, tr("Clear", "清空")).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.console.clear();
-                                        cx.notify()
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .id("console")
-                            .overflow_y_scroll()
-                            .flex_1()
-                            .p_3()
-                            .gap_1()
-                            .text_size(px(12.))
-                            .font_family(Region::Diff.font(cx))
-                            .children(self.console.iter().map(|entry| div().child(entry.clone()))),
-                    )
-                    .into_any_element()
-            }
-        }
-    }
-
-    pub(super) fn show_console(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| matches!(tab, Document::Console))
-        {
-            self.select_tab(index, w, cx);
-        } else {
-            self.open_tab(Document::Console, w, cx);
         }
     }
 

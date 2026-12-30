@@ -259,7 +259,7 @@ impl Workbench {
         self.write(title, w, cx, move |s| s.integrate(&head, action));
     }
 
-    fn integration_confirm(
+    pub(super) fn integration_confirm(
         &self,
         action: IntegrationAction,
         w: &mut Window,

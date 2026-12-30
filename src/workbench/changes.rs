@@ -16,8 +16,9 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex,
     input::{Escape, Input, Textarea},
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     notification::Notification,
+    resizable::{resizable_panel, v_resizable},
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
@@ -435,17 +436,22 @@ impl Workbench {
         let p = palette(cx);
         let history = tool(
             "message-history",
-            Glyph::ClockArrowDown,
+            Glyph::Clock,
             tr("Commit message history  ⌃M", "提交说明历史  ⌃M"),
         )
+        .with_size(px(20.))
+        .size(px(24.))
         .disabled(self.busy.is_some())
         .on_click(cx.listener(|this, _, w, cx| this.message_history(w, cx)));
         let owner = cx.weak_entity();
         let options = tool(
             "commit-options",
-            Glyph::Settings2,
+            Glyph::Settings,
             tr("Commit options", "提交选项"),
         )
+        .with_size(px(21.))
+        .size(px(26.))
+        .text_color(p.muted)
         .on_click(cx.listener(move |this, _, w, cx| {
             let owner = owner.clone();
             Form::new(tr("Commit Options", "提交选项"), tr("Apply", "应用"))
@@ -506,68 +512,108 @@ impl Workbench {
         } else {
             tr("Commit", "提交")
         };
+        let head = self.data.status.head.oid();
+        let last_commit = head.map(|oid| {
+            let owner = cx.weak_entity();
+            let oid = oid.to_owned();
+            Button::new("last-commit")
+                .ghost()
+                .small()
+                .h(px(24.))
+                .px(px(4.))
+                .text_color(p.accent)
+                .label(tr("last commit", "最近提交"))
+                .child(icon(Glyph::ChevronDown).size(px(12.)).text_color(p.muted))
+                .dropdown_menu(move |menu, _, cx| {
+                    let summary = owner
+                        .read_with(cx, |this, _| {
+                            this.log
+                                .rows()
+                                .iter()
+                                .find(|row| row.oid == oid)
+                                .map(|row| row.summary.clone())
+                        })
+                        .unwrap();
+                    let title = match summary {
+                        Some(summary) => format!("{}  {summary}", short_oid(&oid)),
+                        None => short_oid(&oid).to_owned(),
+                    };
+                    let revision = oid.clone();
+                    let patch = oid.clone();
+                    menu.max_w(px(360.))
+                        .label(title)
+                        .item(menu_item(
+                            &owner,
+                            tr("Show in Log", "在提交记录中显示"),
+                            move |this, w, cx| this.navigate_to(revision.clone(), w, cx),
+                        ))
+                        .item(menu_item(
+                            &owner,
+                            tr("Show Diff", "显示差异"),
+                            move |this, w, cx| this.open_commit_patch(patch.clone(), w, cx),
+                        ))
+                })
+        });
+        let submit = |id: &'static str, label: &'static str, push| {
+            Button::new(id)
+                .small()
+                .outline()
+                .h(px(28.))
+                .px(px(12.))
+                .rounded(px(4.))
+                .label(label)
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, w, cx| this.submit_commit(push, w, cx)))
+        };
         v_flex()
-            .w_full()
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(p.line)
-            .p_2()
-            .gap_2()
+            .size_full()
+            .px(px(12.))
+            .pt(px(6.))
+            .pb(px(7.))
+            .gap(px(9.))
             .child(
                 h_flex()
-                    .justify_between()
+                    .flex_shrink_0()
+                    .h(px(24.))
                     .child(
                         Checkbox::new("amend")
-                            .small()
-                            .label(tr("Amend", "修订最近提交"))
+                            .label(tr("Amend", "修订"))
                             .checked(self.amend)
-                            .disabled(
-                                self.data.status.head.oid().is_none()
-                                    || self.data.operation.is_some(),
-                            )
+                            .disabled(head.is_none() || self.data.operation.is_some())
                             .on_change(cx.listener(|this, _, w, cx| this.toggle_amend(w, cx))),
                     )
-                    .child(h_flex().child(history).child(options)),
+                    .children(last_commit)
+                    .child(history),
             )
             .child(
                 div()
                     .key_context("CommitMessage")
                     .font_family(Region::Diff.font(cx))
+                    .flex_1()
+                    .min_h_0()
                     .child(
                         Textarea::new(&self.message)
                             .aria_label(tr("Commit message", "提交说明"))
-                            .h(px(90.))
+                            .h(relative(1.))
+                            .rounded(px(4.))
                             .disabled(self.busy.is_some()),
                     ),
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .flex_shrink_0()
+                    .justify_between()
                     .child(
-                        Button::new("commit")
-                            .primary()
-                            .small()
-                            .h(px(28.))
-                            .px(px(15.))
-                            .rounded(px(6.))
-                            .label(commit)
-                            .disabled(disabled)
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.submit_commit(false, w, cx)),
-                            ),
+                        h_flex()
+                            .gap(px(6.))
+                            .child(submit("commit", commit, false))
+                            .child(submit(
+                                "commit-push",
+                                tr("Commit and Push…", "提交并推送…"),
+                                true,
+                            )),
                     )
-                    .child(
-                        Button::new("commit-push")
-                            .small()
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .label(tr("Commit and Push…", "提交并推送…"))
-                            .disabled(disabled)
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.submit_commit(true, w, cx)),
-                            ),
-                    ),
+                    .child(options),
             )
             .into_any_element()
     }
@@ -583,7 +629,7 @@ impl Workbench {
             .when(self.show_filter, |el| {
                 el.child(
                     div()
-                        .px_2()
+                        .px(px(12.))
                         .pb_1()
                         .capture_action(cx.listener(|this, _: &Escape, w, cx| {
                             if this.file_filter.read(cx).is_composing() {
@@ -602,8 +648,23 @@ impl Workbench {
                         ),
                 )
             })
-            .child(self.tree_view(tree, cx))
-            .child(self.compose(cx))
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_resizable("commit-split")
+                        .child(
+                            resizable_panel()
+                                .flex_basis(relative(0.57))
+                                .size_range(px(48.)..px(4000.))
+                                .child(self.tree_view(tree, cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .flex_basis(relative(0.43))
+                                .size_range(px(122.)..px(1800.))
+                                .child(self.compose(cx)),
+                        ),
+                ),
+            )
             .into_any_element()
     }
 }

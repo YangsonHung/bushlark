@@ -9,6 +9,7 @@ Bushlark 是原生 macOS Git 客户端。根包 `bushlark` 负责窗口、交互
 | Rust 2024、Cargo resolver 3 | 版本随本机默认工具链，安装要求见 [rust-toolchain.toml](../../rust-toolchain.toml) |
 | [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.2.0 | 使用 `gpui-pre`、`component`、`assets`、`syntect`。组件包含输入、菜单、分栏、命令面板和差异查看器 |
 | [GPUI](https://github.com/zed-industries/gpui) 0.3.0 | Kit 锁定并重新导出官方 GPUI。macOS 后端用 AppKit 和 Metal，支持运行时着色器编译 |
+| `alacritty_terminal` 0.26 | 为每个本地终端会话创建伪终端，解析终端控制序列，维护屏幕缓冲和滚动历史 |
 | `notify`、`async-channel` | 接收工作树和 Git 目录事件，合并连续通知 |
 | `chrono`、`serde_json` | 本地时区显示、偏好、文件图标和语法高亮样式 |
 | `similar`、`tempfile` | 将编辑器选区映射到已提交行，在原目录写入编辑结果，为历史拆分提供隔离索引 |
@@ -29,6 +30,11 @@ Bushlark 是原生 macOS Git 客户端。根包 `bushlark` 负责窗口、交互
 | [src/workspace/windows.rs](../../src/workspace/windows.rs) | 管理项目窗口、激活目标工作树、跨仓库获取和退出检查 |
 | [src/workspace/switcher.rs](../../src/workspace/switcher.rs) | 标题栏项目入口、已打开项目、最近项目和键盘筛选 |
 | [src/workbench.rs](../../src/workbench.rs) | 持有 Git 会话，调度后台请求，监听工作树变化，协调面板和编辑器 |
+| [src/workbench/layout.rs](../../src/workbench/layout.rs) | 组合左侧分栏、日志、右侧通知和底部工具区，按可用空间调整可见面板 |
+| [src/workbench/rail.rs](../../src/workbench/rail.rs) | 工具图标的拖放换位、分组和布局重置。按工作树保存排列，活动工具由窗口维护 |
+| [src/workbench/dock.rs](../../src/workbench/dock.rs) | 切换工具窗口、管理终端标签页、显示 Git 控制台和通知 |
+| [src/workbench/terminal.rs](../../src/workbench/terminal.rs) | 运行本地 Shell，处理[输入](../../src/workbench/terminal/input.rs)及[屏幕绘制](../../src/workbench/terminal/screen.rs) |
+| [src/workbench/search.rs](../../src/workbench/search.rs) | 在项目文件、引用、已加载提交和命令中查询并跳转 |
 | [src/workbench/changes.rs](../../src/workbench/changes.rs) | 变更分组、更改列表、暂存和提交。变更面板与差异编辑器共用[提交选择](../../src/workbench/selection.rs) |
 | [src/workbench/changes/groups.rs](../../src/workbench/changes/groups.rs) | 合并单一子目录链，为分组和目录记录后代文件范围，生成可见行序列 |
 | [src/workbench/changes/tree.rs](../../src/workbench/changes/tree.rs) | 虚拟列表、目录展开与折叠、键盘和鼠标选行、勾选与目标定位 |
@@ -57,6 +63,8 @@ flowchart LR
 ```
 
 每个项目窗口只显示一棵工作树。`Projects` 按 Git 返回的工作树根目录查找窗口，重复打开时激活原窗口。独立差异窗口不参与项目切换。[菜单](../../src/workspace/switcher.rs)使用窗口列表中的路径和分支信息。GPUI 根据渲染时访问的实体决定回调所在窗口，菜单直接读取其他窗口的 `Workbench` 会改变回调归属。每个 `Workbench` 拥有自己的历史范围、选中项、提交说明、待提交行、标签和写入状态。关联工作树保留独立索引和操作目录，共用同一 Git 公共目录的应用内写锁。
+
+终端首次打开时从工作树根目录启动 Shell。每个标签有独立的 PTY 读写线程和 GPUI 实体，面板换位或隐藏只改变视图。关闭会话时释放对应实体，通知读写线程结束。终端输入、输出和进程状态不写入偏好文件。用户在终端运行的命令与其他外部 Git 进程一样，由工作树监听触发刷新。
 
 同步 Git 工作在 GPUI 后台执行器中运行。主线程通过弱实体句柄接收结果。写入开始和结束时切换请求代次。历史首批查询和翻页串行，筛选变化时用最新参数重新开始。提交详情还要匹配历史 ID 与提交 ID。独立窗口和标签页使用同一差异实体。独立窗口发起写入前先激活来源工作树。编辑器保存期间停止接收编辑，写入或关闭操作用实体 ID 定位目标。
 

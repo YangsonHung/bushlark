@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bushlark_core::{ChangeAction, ChangedFile};
 use gpui_kit::component::{
-    Disableable, Selectable, WindowExt, h_flex,
+    Disableable, Selectable, Sizable, WindowExt, h_flex,
     menu::{DropdownMenu, PopupMenu},
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
@@ -335,6 +335,10 @@ impl Workbench {
         let files = &self.data.status.files;
         let selected = self.change_tree.targets(tree, None, Scope::Worktree);
         let has_selection = self.change_tree.selected(tree);
+        let show_file = self
+            .selected_file
+            .as_ref()
+            .is_some_and(|id| files.iter().any(|file| file.id == *id));
         let rollback = self.file_ids(&selected, restorable);
         let shelf = self.file_ids(&selected, |f| !f.unmerged && f.worktree_status == 'M');
         let can_restore = if has_selection {
@@ -358,8 +362,9 @@ impl Workbench {
         let p = palette(cx);
         let action = |id: &'static str, glyph, hint: &'static str| {
             tool(id, glyph, hint)
-                .size(px(23.))
-                .rounded(px(5.))
+                .with_size(px(21.))
+                .size(px(if staging { 21. } else { 25. }))
+                .rounded(px(4.))
                 .accessibility_label(hint)
         };
         h_flex()
@@ -367,7 +372,6 @@ impl Workbench {
             .w_full()
             .h(px(36.))
             .px(px(7.))
-            .gap(px(1.))
             .flex_shrink_0()
             .text_color(p.muted)
             .overflow_x_scroll()
@@ -418,6 +422,25 @@ impl Workbench {
             )
             .child(
                 action(
+                    "show-change-diff",
+                    Glyph::ArrowLeftRight,
+                    if show_file {
+                        tr("Show Diff  ⌘D", "显示差异  ⌘D")
+                    } else {
+                        tr("Show All Changes", "显示所有变更")
+                    },
+                )
+                .disabled(files.is_empty())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if show_file {
+                        this.load_change(false, w, cx);
+                    } else {
+                        this.combined(w, cx);
+                    }
+                })),
+            )
+            .child(
+                action(
                     "shelve-changes",
                     Glyph::ArrowDownToLine,
                     tr("Shelve Changes…", "搁置更改…"),
@@ -432,11 +455,6 @@ impl Workbench {
                 })),
             )
             .child(
-                action("update-project", Glyph::ArrowDownLeft, tr("Pull…", "拉取…"))
-                    .disabled(self.busy.is_some() || self.data.operation.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.pull_form(None, w, cx))),
-            )
-            .child(
                 action("view-options", Glyph::Eye, tr("View Options", "视图选项")).dropdown_menu(
                     move |menu, _, cx| {
                         owner
@@ -446,13 +464,12 @@ impl Workbench {
                 ),
             )
             .child(
-                action(
-                    "preview-diff",
-                    Glyph::PanelRight,
-                    tr("Preview Diff", "预览差异"),
-                )
-                .selected(prefs(cx).preview_diff)
-                .on_click(cx.listener(|this, _, w, cx| this.toggle_preview(w, cx))),
+                div()
+                    .mx(px(3.))
+                    .w(px(1.))
+                    .h(px(20.))
+                    .flex_shrink_0()
+                    .bg(p.line),
             )
             .child(
                 action(
@@ -484,6 +501,15 @@ impl Workbench {
                 .on_click(cx.listener(|this, _, _, cx| this.expand_changes(false, cx))),
             )
             .child(div().flex_1())
+            .child(
+                action(
+                    "preview-diff",
+                    Glyph::PanelRight,
+                    tr("Preview Diff", "预览差异"),
+                )
+                .selected(prefs(cx).preview_diff)
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_preview(w, cx))),
+            )
             .child(
                 action("find-file", Glyph::Search, tr("Filter Files", "筛选文件"))
                     .selected(self.show_filter)

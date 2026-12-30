@@ -46,6 +46,12 @@ Pass worktree paths to open each in its own window. Opening another directory in
 cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 ```
 
+## Arrange tool windows
+
+Drag a Commit, Project, Terminal, or Git icon onto another icon to swap their positions. Right-click an icon to move it to the upper left, lower left, or bottom. Tools in separate groups can stay open together. Click an icon to switch tools in one group, or click the active tool again to hide it. Bushlark remembers the layout per worktree. Choose **More → Reset Tool Layout** to restore the defaults.
+
+Terminal and the Git console share the bottom panel by default. Each terminal opens a local shell at the worktree root. Click **+** for a new session, or choose a shell from the adjacent menu. Sessions keep running when you hide the panel or switch to Git. Click the bell to open notifications on the right.
+
 ## Work with changes
 
 1. Open, create or clone a repository in the launcher, or drop a directory onto the window. Click the project name in the title bar to switch windows or reopen a recent repository. Type part of a path or branch to filter the list, or press `⌘F` in the menu to focus the filter. Use the arrow keys and Enter to select a project.
@@ -55,7 +61,7 @@ cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 
 Click a file or folder to select it. Use `⌘` to add or remove rows and `⇧` to select a range. Selecting rows leaves the commit checkboxes unchanged. Use the checkbox next to a directory to include or exclude its files. In staging mode, press Space to stage or unstage the selected rows on the same side of the index.
 
-**View Options** controls directory grouping, staging groups and unversioned files. Turn on **Preview Diff** to browse changes in a single preview tab. Double-click a file to keep its diff open. **Select Opened File** reveals the active file and expands its parent directories. Use **Stash** to view Git stashes. The layers button opens the local shelf.
+**View Options** controls directory grouping, staging groups and unversioned files. Turn on **Preview Diff** to browse changes in a single preview tab. Double-click a file to keep its diff open. **Select Opened File** reveals the active file and expands its parent directories. Use **Stash** to view Git stashes. Choose **More → Shelf** to open the local shelf.
 
 In checkbox mode, a partially staged file defaults to its staged version. The active changelist collects new tracked edits. Once you make an explicit selection, a refresh will not add other files to it. For eligible text files, choose **Edit Index in Three Panes** in the diff menu. Saving the middle pane only changes the index.
 
@@ -89,12 +95,15 @@ A push preview uses local remote-tracking refs. Fetch first to refresh them. Whe
 | --- | --- |
 | `⌘O` / `⌘N` | Open or create a repository |
 | `⌘1` / `⌘9` / `⌘0` | Files, log, commit panel |
-| `⌃V` | Find Git actions |
+| `⌃V` / `⌘3` | Find files, branches, tags, loaded commits, and Git actions |
+| `⌘L` / `⌘2` | Focus log search, show bookmarks |
+| `⌥F12` | Show or hide the terminal |
+| `⌘T` / `⌘W` | Open or close a session when the terminal has focus |
 | `⌘K` / `⌘Enter` | Focus the commit message, commit |
 | `⌥⌘Enter` / `⇧⌘K` | Commit and preview a push, push |
 | `⌃M` / `⌃⌥M` | Message history and template, toggle amend |
 | `⇧⌘M` / `⌥⌘A` / `⌥⌘Z` | Move a changed file to a list, stage it or discard unstaged edits |
-| `⌘T` / `⌘R` | Pull, refresh |
+| `⌘T` / `⌘R` | Pull outside the terminal, refresh |
 | `⌃⇧→` / `⌃⇧←` | Next or previous file in a diff |
 | `⌘D` / `F7` / `⇧F7` | Show diff, next change, previous change |
 | `⌘,` | Change themes, fonts, language, diff or Git preferences |

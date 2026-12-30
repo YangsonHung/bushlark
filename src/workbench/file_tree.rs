@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub enum TreeRow {
@@ -26,7 +26,7 @@ impl Folder {
         self,
         parent: &str,
         depth: usize,
-        collapsed: &HashSet<String>,
+        is_expanded: &impl Fn(&str) -> bool,
         out: &mut Vec<TreeRow>,
     ) {
         for (mut name, mut dir) in self.children {
@@ -47,8 +47,8 @@ impl Folder {
                 count: dir.total,
                 name,
             });
-            if !collapsed.contains(&path) {
-                dir.flatten(&path, depth + 1, collapsed, out);
+            if is_expanded(&path) {
+                dir.flatten(&path, depth + 1, is_expanded, out);
             }
         }
         out.extend(
@@ -62,7 +62,7 @@ impl Folder {
 pub fn file_tree<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     flat: bool,
-    collapsed: &HashSet<String>,
+    is_expanded: impl Fn(&str) -> bool,
 ) -> Vec<TreeRow> {
     let mut root = Folder::default();
     for (index, path) in paths.into_iter().enumerate() {
@@ -76,6 +76,6 @@ pub fn file_tree<'a>(
         dir.files.push(index);
     }
     let mut rows = Vec::new();
-    root.flatten("", 0, collapsed, &mut rows);
+    root.flatten("", 0, &is_expanded, &mut rows);
     rows
 }

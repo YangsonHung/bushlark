@@ -1,6 +1,6 @@
 use bushlark_core::{RepositoryOperation as Op, TodoAction};
 use gpui_kit::component::{
-    Selectable, Sizable, WindowExt,
+    Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     menu::{DropdownMenu, PopupMenu},
@@ -9,11 +9,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
-use super::{Panel, Workbench, tabs::Document};
+use super::{
+    CompactPane, Panel, Workbench,
+    rail::{Slot, Tool},
+    tabs::Document,
+};
 use crate::settings::{Translate, language, prefs};
 use crate::shortcuts::*;
 use crate::ui::{
-    copy_text, icon, label,
+    copy_text, icon, label, menu_item,
     theme::{Region, palette},
     tool,
 };
@@ -22,8 +26,6 @@ impl Panel {
     pub(super) fn name(self, tr: Translate) -> &'static str {
         match self {
             Self::Changes => tr("Commit", "提交"),
-            Self::Files => tr("Files", "文件"),
-            Self::Branches => tr("Branches", "分支"),
             Self::Stashes => tr("Stashes", "贮藏"),
             Self::Shelves => tr("Shelf", "搁置"),
             Self::Worktrees => tr("Worktrees", "工作树"),
@@ -35,101 +37,85 @@ impl Panel {
 impl Workbench {
     pub(super) fn open_panel(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
-        self.sidebar = true;
+        self.show_tool(Tool::Commit, w, cx);
         self.update_panel(w, cx);
-        if self.active_tab.is_some_and(|i| self.tabs[i].wide()) {
-            self.active_tab = None;
+    }
+
+    pub(super) fn wide_document(&self) -> bool {
+        self.active_tab.is_some_and(|i| self.tabs[i].wide())
+    }
+
+    pub(super) fn has_side(&self, window: &Window) -> bool {
+        let width = self.work_width(window);
+        let room = width >= px(915.) || self.compact_pane == CompactPane::Tools;
+        let visible =
+            self.rail.active(Slot::Top).is_some() || self.rail.active(Slot::Lower).is_some();
+        room && visible && width >= px(720.) && !self.wide_document()
+    }
+
+    fn log_space(&self, window: &Window) -> Pixels {
+        let side = if self.has_side(window) {
+            px(275.)
+        } else {
+            px(0.)
+        };
+        self.work_width(window) - side
+    }
+
+    pub(super) fn branches_visible(&self, window: &Window) -> bool {
+        let requested = self
+            .branches_open
+            .unwrap_or(self.work_width(window) >= px(1140.));
+        let required = if self.compact_pane == CompactPane::Details {
+            px(840.)
+        } else {
+            px(640.)
+        };
+        requested && self.log_space(window) >= required
+    }
+
+    pub(super) fn details_visible(&self, window: &Window) -> bool {
+        let required = if self.branches_visible(window) {
+            px(840.)
+        } else {
+            px(640.)
+        };
+        self.inspector && self.log_space(window) >= required
+    }
+
+    pub(super) fn toggle_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.inspector = !self.details_visible(w);
+        if self.inspector && self.work_width(w) < px(640.) {
+            self.notifications_open = false;
         }
-        match panel {
-            Panel::Branches => self.branch_filter.focus_handle(cx).focus(w, cx),
-            Panel::Files => self.files.focus_handle(cx).focus(w, cx),
-            _ => self.focus.focus(w, cx),
-        }
+        self.compact_pane = if self.inspector {
+            CompactPane::Details
+        } else {
+            CompactPane::Tools
+        };
         cx.notify();
     }
 
-    fn rail(&self, cx: &Context<Self>) -> AnyElement {
-        let tr = language(cx);
-        let p = palette(cx);
-        v_flex()
-            .items_center()
-            .w(px(40.))
-            .flex_shrink_0()
-            .h_full()
-            .pt_1()
-            .gap_2()
-            .children(
-                [
-                    (Panel::Changes, Glyph::GitCommitHorizontal, "changes-panel"),
-                    (Panel::Branches, Glyph::GitBranch, "branches-panel"),
-                    (Panel::Files, Glyph::Folder, "files-panel"),
-                    (Panel::Worktrees, Glyph::FolderGit2, "trees-panel"),
-                    (Panel::Remotes, Glyph::Cloud, "remotes-panel"),
-                ]
-                .into_iter()
-                .map(|(panel, glyph, id)| {
-                    let commit_panel = panel == Panel::Changes
-                        && matches!(self.panel, Panel::Stashes | Panel::Shelves);
-                    let selected = (self.panel == panel || commit_panel) && self.sidebar;
-                    let button = Button::new(id)
-                        .ghost()
-                        .selected(selected)
-                        .tooltip(panel.name(tr))
-                        .icon(icon(glyph).size(px(18.)).text_color(if selected {
-                            p.accent
-                        } else {
-                            p.ink
-                        }))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if selected
-                                && !commit_panel
-                                && !this.active_tab.is_some_and(|i| this.tabs[i].wide())
-                            {
-                                this.sidebar = false;
-                                cx.notify();
-                            } else {
-                                this.open_panel(panel, w, cx);
-                            }
-                        }));
-                    let count = self.data.status.files.len();
-                    div().relative().child(button).when(
-                        panel == Panel::Changes && count > 0,
-                        |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top(px(-4.))
-                                    .right(px(-5.))
-                                    .min_w(px(15.))
-                                    .h(px(14.))
-                                    .px(px(3.))
-                                    .rounded_full()
-                                    .text_center()
-                                    .bg(p.primary)
-                                    .text_color(p.primary_ink)
-                                    .text_size(px(10.))
-                                    .line_height(px(14.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(if count > 99 {
-                                        "99+".to_string()
-                                    } else {
-                                        count.to_string()
-                                    }),
-                            )
-                        },
-                    )
-                }),
-            )
-            .child(div().flex_1())
-            .child(
-                tool("console", Glyph::SquareTerminal, tr("Console", "控制台"))
-                    .on_click(cx.listener(|this, _, w, cx| this.show_console(w, cx))),
-            )
-            .child(
-                tool("log", Glyph::GitGraph, tr("Log  ⌘9", "提交记录  ⌘9"))
-                    .on_click(cx.listener(|this, _, w, cx| this.show_log(w, cx))),
-            )
-            .into_any_element()
+    pub(super) fn open_branches(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_log(w, cx);
+        if self.work_width(w) < px(640.) {
+            self.notifications_open = false;
+        }
+        self.branches_open = Some(true);
+        self.compact_pane = CompactPane::Branches;
+        self.branch_filter.focus_handle(cx).focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_branches(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.branches_visible(w) {
+            self.branches_open = Some(false);
+            self.compact_pane = CompactPane::Tools;
+            self.log.focus.focus(w, cx);
+            cx.notify();
+        } else {
+            self.open_branches(w, cx);
+        }
     }
 
     fn operation_menu(mut menu: PopupMenu, focus: FocusHandle, tr: Translate) -> PopupMenu {
@@ -145,8 +131,8 @@ impl Workbench {
 
     pub fn title_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tr = language(cx);
-        let focus = self.focus.clone();
-        let branch_width = (f32::from(window.viewport_size().width) - 685.).clamp(92., 224.);
+        let p = palette(cx);
+        let branch_width = (f32::from(window.viewport_size().width) - 540.).clamp(92., 374.);
         let sync = self
             .data
             .info
@@ -175,24 +161,79 @@ impl Workbench {
                 })
             })
             .cloned();
+        let owner = cx.weak_entity();
+        let head = self
+            .data
+            .references
+            .iter()
+            .find(|r| r.kind == bushlark_core::HistoryRefKind::Local && self.branch == r.name)
+            .cloned();
         h_flex()
-            .gap_1()
+            .gap(px(6.))
+            .min_w_0()
+            .text_color(p.muted)
+            .child(
+                tool(
+                    "pull",
+                    Glyph::ArrowDownLeft,
+                    tr("Update Project…  ⌘T", "更新项目…  ⌘T"),
+                )
+                .with_size(px(26.))
+                .size(px(30.))
+                .icon(icon(Glyph::ArrowDownLeft).text_color(p.muted))
+                .on_click(cx.listener(|this, _, w, cx| this.pull_form(None, w, cx))),
+            )
+            .child(
+                tool("push", Glyph::ArrowUpRight, tr("Push…  ⇧⌘K", "推送…  ⇧⌘K"))
+                    .with_size(px(26.))
+                    .size(px(30.))
+                    .icon(icon(Glyph::ArrowUpRight).text_color(p.muted))
+                    .on_click(cx.listener(|this, _, w, cx| this.push_form(w, cx))),
+            )
             .child(
                 Button::new("branch")
                     .small()
                     .ghost()
-                    .icon(icon(Glyph::GitBranch))
                     .tooltip(self.branch.clone())
+                    .accessibility_label(self.branch.clone())
                     .child(
-                        label(self.branch.clone())
-                            .max_w(px(branch_width))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::NORMAL),
+                        h_flex()
+                            .gap(px(6.))
+                            .child(icon(Glyph::GitBranch).size(px(14.)).text_color(p.muted))
+                            .child(
+                                label(self.branch.clone())
+                                    .max_w(px(branch_width))
+                                    .text_color(p.ink)
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::NORMAL),
+                            )
+                            .child(icon(Glyph::ChevronDown).size(px(12.)).text_color(p.muted)),
                     )
-                    .child(icon(Glyph::ChevronDown).size(px(12.)))
-                    .on_click(
-                        cx.listener(|this, _, w, cx| this.open_panel(Panel::Branches, w, cx)),
-                    ),
+                    .dropdown_menu(move |menu, _, cx| {
+                        let menu = menu
+                            .item(
+                                menu_item(
+                                    &owner,
+                                    tr("Show Branches", "查看分支"),
+                                    |this, w, cx| {
+                                        this.open_branches(w, cx);
+                                    },
+                                )
+                                .icon(icon(Glyph::GitBranch)),
+                            )
+                            .separator();
+                        if let Some(head) = &head {
+                            owner
+                                .read_with(cx, |this, cx| this.branch_menu(menu, head, &owner, cx))
+                                .unwrap()
+                        } else {
+                            menu.item(menu_item(
+                                &owner,
+                                tr("New Branch…", "新建分支…"),
+                                |this, w, cx| this.create_branch(None, w, cx),
+                            ))
+                        }
+                    }),
             )
             .when_some(upstream.filter(|_| !sync.is_empty()), |el, reference| {
                 el.child(
@@ -206,66 +247,242 @@ impl Workbench {
                         })),
                 )
             })
+            .into_any_element()
+    }
+
+    fn tool_panel(&self, tool: Tool, cx: &mut Context<Self>) -> AnyElement {
+        let content = match tool {
+            Tool::Commit => self.sidebar_view(cx),
+            Tool::Project => self.files.clone().into_any_element(),
+            Tool::Terminal => self.terminal_panel(cx),
+            Tool::Git => self.console_panel(cx),
+        };
+        div()
+            .size_full()
+            .rounded(px(9.))
+            .overflow_hidden()
+            .bg(palette(cx).surface)
+            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left && this.rail.focused != Some(tool) {
+                    this.rail.show(tool);
+                    cx.notify();
+                }
+            }))
+            .child(content)
+            .into_any_element()
+    }
+
+    pub(super) fn side_tools(&self, w: &Window) -> [Option<Tool>; 2] {
+        let top = self.rail.active(Slot::Top);
+        let lower = self.rail.active(Slot::Lower);
+        if w.viewport_size().height < px(640.)
+            && self.rail.active(Slot::Bottom).is_some()
+            && top.is_some()
+            && lower.is_some()
+        {
+            return [self.rail.active(self.rail.last_side), None];
+        }
+        [top, lower]
+    }
+
+    fn left_tools(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (upper, lower) = match self.side_tools(window) {
+            [Some(upper), Some(lower)] => (upper, lower),
+            [Some(tool), None] | [None, Some(tool)] => return self.tool_panel(tool, cx),
+            [None, None] => return div().into_any_element(),
+        };
+        let height = f32::from(window.viewport_size().height) - 70.;
+        let bottom = self.rail.active(Slot::Bottom).is_some();
+        let available = if bottom { height * 0.65 } else { height };
+        let compact = available < 820.;
+        let larger = (available * 0.5).max(410.).min(available * 0.69);
+        let lower_height = if lower == Tool::Commit {
+            larger
+        } else if upper == Tool::Commit {
+            available - larger
+        } else {
+            available / 2.
+        };
+        let min_height = |tool| {
+            if tool == Tool::Commit {
+                px(255.)
+            } else {
+                px(98.)
+            }
+        };
+        let key = format!("left-tools-{upper:?}-{lower:?}-{compact}-{bottom}");
+        v_resizable(SharedString::from(key))
             .child(
-                tool("pull", Glyph::ArrowDownLeft, tr("Pull  ⌘T", "拉取  ⌘T"))
-                    .on_click(cx.listener(|this, _, w, cx| this.pull_form(None, w, cx))),
+                resizable_panel()
+                    .size_range(min_height(upper)..px(4000.))
+                    .child(
+                        div()
+                            .size_full()
+                            .pb(px(5.))
+                            .child(self.tool_panel(upper, cx)),
+                    ),
             )
             .child(
-                tool("push", Glyph::ArrowUpRight, tr("Push  ⇧⌘K", "推送  ⇧⌘K"))
-                    .on_click(cx.listener(|this, _, w, cx| this.push_form(w, cx))),
+                resizable_panel()
+                    .size(px(lower_height))
+                    .size_range(min_height(lower)..px(4000.))
+                    .child(self.tool_panel(lower, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn notification_width(&self, w: &Window) -> Pixels {
+        if self.notifications_open {
+            px((f32::from(w.viewport_size().width) * 0.22).clamp(252., 408.))
+        } else {
+            px(0.)
+        }
+    }
+
+    pub(super) fn work_width(&self, w: &Window) -> Pixels {
+        w.viewport_size().width - self.notification_width(w)
+    }
+
+    fn tool_windows(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let content = self.center(w, cx);
+        let top = if self.notifications_open {
+            h_resizable("notification-split")
+                .child(
+                    resizable_panel()
+                        .size_range(px(365.)..px(8000.))
+                        .child(div().size_full().pr(px(5.)).child(content)),
+                )
+                .child(
+                    resizable_panel()
+                        .size(self.notification_width(w))
+                        .size_range(px(224.)..px(680.))
+                        .child(self.notifications(cx)),
+                )
+                .into_any_element()
+        } else {
+            content
+        };
+        let Some(bottom) = self.rail.active(Slot::Bottom) else {
+            return top;
+        };
+        let min_height = if bottom == Tool::Commit {
+            px(252.)
+        } else {
+            px(118.)
+        };
+        let height = (w.viewport_size().height - px(70.)) * 0.35;
+        let min_top = self
+            .side_tools(w)
+            .into_iter()
+            .flatten()
+            .map(|tool| if tool == Tool::Commit { 255. } else { 98. })
+            .sum::<f32>();
+        v_resizable(("bottom-tools", usize::from(bottom == Tool::Commit)))
+            .child(
+                resizable_panel()
+                    .size_range(px(min_top.max(148.) + 5.)..px(4000.))
+                    .child(div().size_full().pb(px(5.)).child(top)),
             )
             .child(
-                tool("fetch", Glyph::CloudDownload, tr("Fetch", "获取")).on_click(cx.listener(
-                    |this, _, w, cx| this.op("git fetch", Op::Fetch { remote: None }, w, cx),
-                )),
+                resizable_panel()
+                    .size(height.max(min_height))
+                    .size_range(min_height..px(3200.))
+                    .child(self.tool_panel(bottom, cx)),
             )
-            .child(
-                tool("refresh", Glyph::RefreshCw, tr("Refresh  ⌘R", "刷新  ⌘R"))
-                    .on_click(cx.listener(|this, _, w, cx| this.refresh(true, w, cx))),
-            )
-            .child(
-                Button::new("git-menu")
-                    .ghost()
-                    .small()
-                    .label("Git")
-                    .child(icon(Glyph::ChevronDown).size(px(13.)))
-                    .dropdown_menu(move |menu, _, _| Self::operation_menu(menu, focus.clone(), tr)),
-            )
+            .into_any_element()
+    }
+
+    pub(super) fn log_workspace(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let width = f32::from(self.work_width(window));
+        let branches = self.branches_visible(window);
+        let details = self.details_visible(window);
+        let p = palette(cx);
+        let mut columns = h_resizable(("log-columns", branches as usize * 2 + details as usize));
+        if branches {
+            columns = columns.child(
+                resizable_panel()
+                    .size(px((width * 0.142).clamp(188., 480.)))
+                    .size_range(px(156.)..px(710.))
+                    .child(
+                        div()
+                            .size_full()
+                            .bg(p.paper)
+                            .border_r_1()
+                            .border_color(p.line)
+                            .font_family(Region::Sidebar.font(cx))
+                            .child(self.branch_view(cx)),
+                    ),
+            );
+        }
+        columns = columns.child(
+            resizable_panel()
+                .size_range(px(302.)..px(6400.))
+                .child(self.log_view(window, cx)),
+        );
+        if details {
+            columns = columns.child(
+                resizable_panel()
+                    .size(px((width * 0.165).clamp(226., 620.)))
+                    .size_range(px(190.)..px(890.))
+                    .child(self.details_view(cx)),
+            );
+        }
+        h_flex()
+            .size_full()
+            .child(self.branch_toolbar(branches, cx))
+            .child(div().flex_1().min_w_0().h_full().child(columns))
             .into_any_element()
     }
 
     fn center(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let wide = self.active_tab.is_some_and(|i| self.tabs[i].wide());
-        let show_side = self.sidebar && !wide;
-        let log_below = prefs(cx).bottom_log && self.active_tab.is_some() && !wide;
-        let show_details = self.inspector
-            && (self.active_tab.is_none() || log_below)
-            && (window.viewport_size().width >= px(995.) || !show_side);
+        let side = self.has_side(window);
+        let log_below = prefs(cx).bottom_log && self.active_tab.is_some() && !self.wide_document();
         let body = self.active_document(window, cx);
         let body = if log_below {
             v_resizable("bottom-log")
                 .child(
                     resizable_panel()
-                        .size_range(px(140.)..px(1800.))
+                        .size_range(px(140.)..px(4000.))
                         .child(body),
                 )
                 .child(
                     resizable_panel()
                         .size(px(284.))
-                        .size_range(px(110.)..px(1500.))
-                        .child(self.log_view(window, cx)),
+                        .size_range(px(150.)..px(2500.))
+                        .child(self.log_workspace(window, cx)),
                 )
                 .into_any_element()
         } else {
             body
         };
+        let focus = self.focus.clone();
+        let tr = language(cx);
         let content = v_flex()
             .size_full()
             .bg(p.surface)
-            .rounded(px(8.))
+            .rounded(px(9.))
             .overflow_hidden()
-            .child(self.tab_bar(cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .pr_2()
+                    .border_b_1()
+                    .border_color(p.line)
+                    .child(div().flex_1().min_w_0().child(self.tab_bar(cx)))
+                    .child(
+                        tool(
+                            "git-menu",
+                            Glyph::EllipsisVertical,
+                            tr("Git Actions", "Git 操作"),
+                        )
+                        .dropdown_menu(move |menu, _, _| {
+                            Self::operation_menu(menu, focus.clone(), tr)
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .flex_1()
@@ -274,52 +491,42 @@ impl Workbench {
                     .overflow_hidden()
                     .child(body),
             );
-        let mut group = h_resizable(("columns", (show_side as usize) * 2 + show_details as usize));
-        if show_side {
-            let side = div().size_full().pr(px(5.)).child(
-                div()
-                    .size_full()
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .child(self.sidebar_view(cx)),
-            );
-            group = group.child(
-                resizable_panel()
-                    .size(px(
-                        (f32::from(window.viewport_size().width) * 0.30).clamp(290., 410.)
-                    ))
-                    .size_range(px(258.)..px(640.))
-                    .child(side),
-            );
+        let main = div().size_full().min_w_0();
+        if !side {
+            return main.child(content).into_any_element();
         }
-        group = group.child(
-            resizable_panel()
-                .size_range(px(if wide { 485. } else { 315. })..px(6000.))
-                .child(content),
-        );
-        if show_details {
-            group = group.child(
-                resizable_panel()
-                    .size(px(295.))
-                    .size_range(px(190.)..px(710.))
-                    .child(
-                        div().size_full().pl(px(3.)).child(
+        let width = f32::from(self.work_width(window));
+        let side_width = (width * 0.263).clamp(290., 850.);
+        let compact = side_width == 290.;
+        let mut min_body = 345.;
+        if self.active_tab.is_none() || log_below {
+            if self.branches_visible(window) {
+                min_body += 156.;
+            }
+            if self.details_visible(window) {
+                min_body += 190.;
+            }
+        }
+        main.child(
+            h_resizable(("workbench-columns", usize::from(compact)))
+                .child(
+                    resizable_panel()
+                        .size(px(side_width))
+                        .size_range(px(278.)..px(1024.))
+                        .child(
                             div()
                                 .size_full()
-                                .rounded(px(8.))
-                                .overflow_hidden()
-                                .child(self.details_view(cx)),
+                                .pr(px(5.))
+                                .child(self.left_tools(window, cx)),
                         ),
-                    ),
-            );
-        }
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pr_2()
-            .child(group)
-            .into_any_element()
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(min_body)..px(7600.))
+                        .child(content),
+                ),
+        )
+        .into_any_element()
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> AnyElement {
@@ -357,8 +564,7 @@ impl Workbench {
             .px_3()
             .flex_shrink_0()
             .text_size(px(11.5))
-            .child(icon(Glyph::GitBranch).size(px(13.)))
-            .child(label(self.branch.clone()).max_w(px(220.)))
+            .child(icon(Glyph::FolderGit2).size(px(13.)))
             .child(
                 label(self.session.root().to_string_lossy().to_string())
                     .text_ellipsis_start()
@@ -368,71 +574,35 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn quick_actions(&self, w: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::command::{Command, CommandItem, CommandState};
-        use gpui_kit::component::dialog::DialogEntrance;
-        use std::{cell::Cell, rc::Rc};
-        let tr = language(cx);
-        let commands = git_actions(tr)
-            .into_iter()
-            .chain([
-                MenuItem::action(tr("Log", "提交记录"), ShowLog),
-                MenuItem::action(tr("Files", "文件"), BrowseFiles),
-                MenuItem::action(tr("Worktrees", "工作树"), ShowWorktrees),
-                MenuItem::action(tr("Stashes", "贮藏"), ShowStash),
-                MenuItem::action(tr("Shelf", "搁置"), ShowShelves),
-                MenuItem::action(tr("Console", "控制台"), ShowConsole),
-            ])
-            .filter_map(|item| match item {
-                MenuItem::Action { name, action, .. } => Some((name, action)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let commands = Rc::new(commands);
-        let state = cx.new(|cx| CommandState::new(w, cx));
-        let initial = Cell::new(true);
-        let focus = self.focus.clone();
-        w.open_dialog(cx, move |dialog, w, cx| {
-            if initial.replace(false) {
-                state.focus_handle(cx).focus(w, cx);
-            }
-            let commands = commands.clone();
-            let focus = focus.clone();
-            let command = Command::new(&state)
-                .bordered(false)
-                .max_h(px(320.))
-                .searchable(true)
-                .placeholder(tr("Find a Git action", "查找 Git 操作"))
-                .items(
-                    commands
-                        .iter()
-                        .map(|(name, _)| CommandItem::new().label(name.clone())),
-                )
-                .on_confirm(move |index, w, cx| {
-                    let action = commands[index.row].1.boxed_clone();
-                    w.close_dialog(cx);
-                    focus.focus(w, cx);
-                    w.dispatch_action(action, cx);
-                });
-            dialog
-                .title(tr("Git Operations", "Git 操作"))
-                .w(px(495.))
-                .centered()
-                .entrance(DialogEntrance::Fade)
-                .child(command)
-        });
+    fn focus_log_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_log(w, cx);
+        self.log.search.focus_handle(cx).focus(w, cx);
+        self.log
+            .search
+            .update(cx, |field, cx| field.select_all(w, cx));
+    }
+
+    fn focused_path(&self, w: &Window, cx: &App) -> Option<(String, Option<String>)> {
+        if self.tool_visible(Tool::Project, w)
+            && self.files.focus_handle(cx).contains_focused(w, cx)
+        {
+            let files = self.files.read(cx);
+            let path = files.selected_file()?;
+            return Some((path.to_string_lossy().into_owned(), files.revision.clone()));
+        }
+        self.selected_path(cx)
     }
 
     pub(super) fn selected_path(&self, cx: &App) -> Option<(String, Option<String>)> {
-        if self.sidebar && self.panel == Panel::Files {
-            let files = self.files.read(cx);
-            if let Some(path) = files.selected_file() {
-                return Some((path.to_string_lossy().into_owned(), files.revision.clone()));
-            }
-        }
         if let Some(tab) = self.active_tab.and_then(|i| self.tabs.get(i)) {
             match tab {
                 Document::Edit { file, .. } => return Some((file.path.clone(), None)),
+                Document::Snapshot { file, .. } => {
+                    return Some((file.path.clone(), Some(file.oid.clone())));
+                }
+                Document::Picture { path, revision, .. } => {
+                    return Some((path.clone(), revision.clone()));
+                }
                 Document::Index { title, .. } => return Some((title.clone(), None)),
                 Document::Blame(view) => return Some((view.read(cx).current.path.clone(), None)),
                 _ => {}
@@ -480,11 +650,7 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &ShowChanges, w, cx| this.open_panel(Panel::Changes, w, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &ShowBranches, w, cx| {
-                    this.open_panel(Panel::Branches, w, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ShowBranches, w, cx| this.open_branches(w, cx)))
             .on_action(
                 cx.listener(|this, _: &ManageRemotes, w, cx| {
                     this.open_panel(Panel::Remotes, w, cx)
@@ -497,6 +663,13 @@ impl Render for Workbench {
                 cx.listener(|this, _: &ShowStash, w, cx| this.open_panel(Panel::Stashes, w, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowConsole, w, cx| this.show_console(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, w, cx| this.show_bookmarks(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowTerminal, w, cx| {
+                    this.toggle_tool(Tool::Terminal, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &NewTerminal, w, cx| this.new_terminal(None, w, cx)))
             .on_action(cx.listener(|this, _: &ShowOperations, w, cx| this.quick_actions(w, cx)))
             .on_action(cx.listener(|this, _: &RepositoryIdentity, w, cx| this.identity_form(w, cx)))
             .on_action(cx.listener(|this, _: &FocusMessage, w, cx| this.focus_message(w, cx)))
@@ -539,7 +712,10 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &ShowConflicts, w, cx| this.first_conflict(w, cx)))
             .on_action(cx.listener(|this, _: &ApplyPatch, w, cx| this.apply_patch(w, cx)))
             .on_action(cx.listener(|this, _: &CompareAll, w, cx| this.combined(w, cx)))
-            .on_action(cx.listener(|this, _: &BrowseFiles, w, cx| this.browse_files(None, w, cx)))
+            .on_action(cx.listener(|this, _: &BrowseFiles, w, cx| {
+                this.browse_files(None, w, cx);
+                this.files.update(cx, |files, cx| files.search(true, w, cx));
+            }))
             .on_action(cx.listener(|this, _: &ComparePaths, w, cx| this.compare_paths(w, cx)))
             .on_action(cx.listener(|this, _: &OpenDiff, w, cx| this.open_selected_diff(w, cx)))
             .on_action(cx.listener(|this, _: &NextFile, w, cx| this.step_file(None, true, w, cx)))
@@ -548,12 +724,12 @@ impl Render for Workbench {
             )
             .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
             .on_action(cx.listener(|this, _: &ShowBlame, w, cx| {
-                if let Some((path, oid)) = this.selected_path(cx) {
+                if let Some((path, oid)) = this.focused_path(w, cx) {
                     this.annotate(path, oid, w, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowHistory, w, cx| {
-                if let Some((path, _)) = this.selected_path(cx) {
+                if let Some((path, _)) = this.focused_path(w, cx) {
                     this.file_history(path, w, cx)
                 }
             }))
@@ -568,7 +744,15 @@ impl Render for Workbench {
                 }
             }))
             .on_action(cx.listener(|this, _: &SearchHistory, w, cx| {
-                if this.sidebar && this.panel == Panel::Changes && this.changes_focus.is_focused(w)
+                if this.tool_visible(Tool::Project, w)
+                    && this.files.focus_handle(cx).contains_focused(w, cx)
+                {
+                    this.files.update(cx, |files, cx| files.search(true, w, cx));
+                    return;
+                }
+                if this.tool_visible(Tool::Commit, w)
+                    && this.panel == Panel::Changes
+                    && this.changes_focus.is_focused(w)
                 {
                     if this.show_filter {
                         this.file_filter.focus_handle(cx).focus(w, cx);
@@ -577,15 +761,18 @@ impl Render for Workbench {
                     }
                     return;
                 }
-                this.show_log(w, cx);
-                this.log.search.focus_handle(cx).focus(w, cx);
-                this.log
-                    .search
-                    .update(cx, |field, cx| field.select_all(w, cx));
+                this.focus_log_search(w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusLogSearch, w, cx| {
+                this.focus_log_search(w, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
-                if let Some(index) = this.active_tab {
+                if this.terminal_focused(w, cx) {
+                    this.close_focused_terminal(w, cx);
+                } else if let Some(index) = this.active_tab {
                     this.close_tab(index, w, cx)
+                } else if this.active_log != 0 {
+                    this.close_log_tab(this.active_log, w, cx);
                 } else {
                     cx.propagate()
                 }
@@ -597,8 +784,16 @@ impl Render for Workbench {
                     .min_h_0()
                     .w_full()
                     .pt(px(4.))
-                    .child(self.rail(cx))
-                    .child(self.center(window, cx)),
+                    .child(self.rail(window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(self.tool_windows(window, cx)),
+                    )
+                    .child(self.activity_rail(cx)),
             )
             .child(self.status_bar(cx))
     }

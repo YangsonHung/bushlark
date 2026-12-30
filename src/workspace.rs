@@ -14,7 +14,7 @@ use bushlark_core::{
     initialize_repository,
 };
 use gpui_kit::component::{
-    TitleBar, WindowExt, h_flex,
+    Sizable, TitleBar, WindowExt, h_flex,
     input::{InputEvent, InputState},
     notification::Notification,
     v_flex,
@@ -360,21 +360,32 @@ impl Workspace {
         if !can_quit(window, cx) {
             return;
         }
-        if !cx
-            .global::<Projects>()
-            .open
+        let projects = &cx.global::<Projects>().open;
+        let edits = projects.iter().any(|p| p.workbench.read(cx).has_edits(cx));
+        let terminals = projects
             .iter()
-            .any(|p| p.workbench.read(cx).has_edits(cx))
-        {
+            .any(|p| p.workbench.read(cx).has_terminals(cx));
+        if !edits && !terminals {
             cx.quit();
             return;
         }
         let tr = language(cx);
         Form::new(
-            tr(
-                "Discard unsaved edits and quit?",
-                "放弃未保存的编辑并退出？",
-            ),
+            if terminals {
+                if edits {
+                    tr(
+                        "Discard edits, end terminal sessions and quit?",
+                        "放弃编辑、结束终端会话并退出？",
+                    )
+                } else {
+                    tr("End terminal sessions and quit?", "结束终端会话并退出？")
+                }
+            } else {
+                tr(
+                    "Discard unsaved edits and quit?",
+                    "放弃未保存的编辑并退出？",
+                )
+            },
             tr("Quit", "退出"),
         )
         .danger()
@@ -396,13 +407,26 @@ impl Workspace {
         if !repo.update(cx, |view, cx| view.can_close(window, cx)) {
             return false;
         }
-        if !repo.read(cx).has_edits(cx) {
+        let edits = repo.read(cx).has_edits(cx);
+        let terminals = repo.read(cx).has_terminals(cx);
+        if !edits && !terminals {
             return true;
         }
         let tr = language(cx);
         let owner = cx.weak_entity();
         Form::new(
-            tr("Discard unsaved edits?", "放弃未保存的编辑？"),
+            if terminals {
+                if edits {
+                    tr(
+                        "Discard edits and end terminal sessions?",
+                        "放弃编辑并结束终端会话？",
+                    )
+                } else {
+                    tr("End terminal sessions?", "结束终端会话？")
+                }
+            } else {
+                tr("Discard unsaved edits?", "放弃未保存的编辑？")
+            },
             tr("Close Repository", "关闭仓库"),
         )
         .note(repo.read(cx).session.root().display().to_string())
@@ -540,10 +564,11 @@ impl Workspace {
         let p = palette(cx);
         let mut bar = h_flex()
             .size_full()
-            .gap_2()
+            .gap(px(8.))
             .pr_2()
             .child(self.project_menu(window, cx));
-        if let Some(repo) = Projects::current(window, cx) {
+        let project = Projects::current(window, cx);
+        if let Some(repo) = &project {
             bar = bar.child(repo.update(cx, |repo, cx| repo.title_actions(window, cx)));
         }
         if cx.global::<Projects>().loading(window) {
@@ -553,9 +578,26 @@ impl Workspace {
                     .test_support(),
             );
         }
+        bar = bar.child(div().flex_1());
+        if let Some(repo) = project {
+            bar = bar.child(
+                tool(
+                    "search-actions",
+                    Glyph::Search,
+                    tr("Search Everywhere  ⌃V", "全局搜索  ⌃V"),
+                )
+                .with_size(px(26.))
+                .size(px(30.))
+                .icon(crate::ui::icon(Glyph::Search).text_color(p.muted))
+                .on_click(move |_, w, cx| repo.update(cx, |this, cx| this.quick_actions(w, cx))),
+            );
+        }
         TitleBar::new().h(px(40.)).bg(p.chrome).child(
-            bar.child(div().flex_1()).child(
+            bar.child(
                 tool("settings", Glyph::Settings, tr("Settings  ⌘,", "设置  ⌘,"))
+                    .with_size(px(26.))
+                    .size(px(30.))
+                    .icon(crate::ui::icon(Glyph::Settings).text_color(p.muted))
                     .on_click(|_, w, cx| settings::show(w, cx)),
             ),
         )

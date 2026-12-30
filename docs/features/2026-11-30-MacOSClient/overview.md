@@ -10,7 +10,7 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 
 | 对照入口 | 在 Bushlark 中的路径 | 判断结果的依据 |
 | --- | --- | --- |
-| [Rebased 1.1.24](https://github.com/DetachHead/rebased/blob/1.1.24/screenshot.png) 的日志工作台 | 左栏提交与分支，中央提交图与文件标签，右栏为提交文件和元信息。两侧可收起，分栏可拖动 | 关闭差异后能返回所选提交。切换历史范围不改写分支 |
+| [Rebased 1.1.24](https://github.com/DetachHead/rebased/blob/1.1.24/screenshot.png) 的日志工作台 | 提交与项目树在左侧，分支树与提交图并排，右侧显示文件和提交信息。日志标签分别保存查询条件 | 关闭差异后能返回所选提交。切换历史范围不改写分支 |
 | [OpenIDEA 的提交与更改列表](https://github.com/l0ng-ai/openidea/blob/72676bb95c42daaee2fd0f343b2f083c97b03925/docs/zh/guide/vcs.mdx) | 提交面板按列表勾选，支持文件、区块和行。可移动文件、切换活动列表、修订提交、改作者、签名、检查新增行和预览推送 | 提交树只包含选择结果。其他改动仍留在索引或工作区，过期确认无法提交新内容 |
 | [OpenIDEA 的提交面板](https://github.com/l0ng-ai/openidea/blob/99fed337097be4a73edf4b25b7280c8b8c3fc14c/src/features/vcs/CommitView.tsx) | 在提交和贮藏之间切换。展开目录、选择文件、预览差异、定位文件、按范围暂存或还原 | 选择行和勾选分开处理，筛选后的操作只处理匹配文件，暂存区和工作区内容分别核对 |
 | [OpenIDEA 的项目菜单](https://github.com/l0ng-ai/openidea/blob/99fed337097be4a73edf4b25b7280c8b8c3fc14c/src/features/welcome/ProjectPopup.tsx) | 点击标题栏的项目名，筛选、切换窗口或重新打开最近工作树 | 重复打开同一工作树时只聚焦已有窗口，独立差异窗口不出现在项目列表 |
@@ -18,6 +18,7 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 | 历史与文件 | 搜索摘要和哈希，按作者、日期、路径、分支、书签、父提交筛选。查看文件历史、选中行历史、历史文件树、父提交与签名。在详情中正向或反向应用文件改动，提取新提交或从原提交移除改动 | 提交顺序和父节点以 Git 为准。根提交和合并提交分别使用空树和第一父提交对照 |
 | 分支、标签与远程 | 新建、签出、跟踪、重命名、收藏、删除分支，创建、恢复或推送标签，管理远程，按仓库获取，批量快进分支。拉取、推送或比较两侧独有提交 | 强推和远程删除绑定具体对象。预览不使用本地替换对象。推送与获取地址不同时，展示全部历史并禁用强推 |
 | 合并与历史改写 | 从提交菜单发起拣选、还原和重置。变基可另选基底、保留合并和空提交。三方编辑器支持逐块合并、编辑结果、选择符号链接目标或子模块提交 | 重开后识别 Git 保留的操作状态。继续、跳过与中止按当前操作类型提供 |
+| 工具窗口 | 拖动提交、项目、终端和 Git 图标换位或分组。终端和 Git 控制台默认位于底部，通知位于右侧 | 换位不触发点击。重新打开仓库后保留布局。隐藏和切换工具时保留会话，关闭会话时结束对应进程 |
 | 贮藏、搁置与补丁 | 从侧栏预览、按文件恢复或创建分支恢复。差异可导出、复制，补丁可从文件或剪贴板应用 | 按文件恢复保留原记录。选择过期或文件基准不符时，写入前返回错误 |
 | 工作树与子模块 | 打开或创建关联工作树，锁定、移动、移除和清理。列出嵌套仓库与子模块，获取浅克隆缺少的历史 | 不移除仍有改动、被忽略文件、搁置记录或未完成操作的工作树 |
 
@@ -41,6 +42,18 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 | `node scripts/package-macos.mjs` | arm64 应用、许可文件、签名、启动首帧、DMG 和校验和均通过检查 |
 
 构建后在 `target/macos/0.3.0/` 校验 `SHA256SUMS`，对本地 cask 运行 `ruby -c bushlark.rb`。通过 `hdiutil attach -nobrowse -readonly` 挂载 DMG，对镜像内的应用运行 `codesign --verify --deep --strict`，将二进制和资源目录与直接构建的应用逐项比对。镜像内 `Contents/MacOS/bushlark --check-startup` 完成隐藏首帧后退出，镜像已卸载。`otool -L` 的动态库清单包含 AppKit 和 Metal，未发现 WebKit。
+
+### 工具窗口
+
+2026-12-30 在 Apple M4、macOS 26.6.2、`/usr/bin/git` 2.50.1、Rust 1.101.0 和 Node.js 24.22.3 上，使用临时工作树、本地裸远程和隔离的终端环境验收。
+
+`cargo test --locked --workspace --release` 通过 1 项单元测试和 87 项集成测试。`node scripts/verify-native.mjs` 覆盖 27 项原生窗口场景，包括文件树、分支折叠、日志筛选、工具窗口布局与会话保留。
+
+`cargo build --locked --release` 构建成功，`target/release/bushlark --check-startup` 正常退出。格式检查和所有目标的 Clippy 检查均通过。
+
+使用 GPUI Kit 驱动在 760 × 480 至 1730 × 990 的隐藏窗口内拖放图标、合并与拆分面板、调整分隔条并重置布局。用 `pwd` 核对起始目录，用 `$$` 核对隐藏和移动前后的进程。关闭一个运行中的会话需确认，确认后该进程退出，其他标签仍能使用。
+
+在获取完成提示仍可见时点击铃铛，右侧通知与底部 Git 控制台可同时显示操作结果。模拟索引锁冲突后，错误提示不遮挡保存按钮，解除锁后能再次保存原草稿。
 
 ### 历史与长列表
 

@@ -1,6 +1,7 @@
 mod branches;
 mod details;
 mod file_rewrite;
+mod filters;
 mod log;
 
 pub(super) use branches::{BranchComparison, BranchEvent};
@@ -23,7 +24,9 @@ pub struct History {
     pub filters: HistoryFilters,
     pub scope: Option<String>,
     pub page: Option<HistoryPage>,
+    last_lane: usize,
     pub selected: Option<usize>,
+    pub restore_selection: Option<(usize, String)>,
     pub compare: Option<String>,
     pub details: Option<CommitDetails>,
     pub identity: Option<CommitIdentity>,
@@ -41,9 +44,8 @@ pub struct History {
 impl History {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         let tr = language(cx);
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("Text or hash", "提交信息或哈希"))
-        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Text or hash", "文本或哈希")));
         Self {
             search,
             focus: cx.focus_handle(),
@@ -51,7 +53,9 @@ impl History {
             filters: HistoryFilters::default(),
             scope: None,
             page: None,
+            last_lane: 0,
             selected: None,
+            restore_selection: None,
             compare: None,
             details: None,
             identity: None,
@@ -92,55 +96,58 @@ impl History {
     }
 }
 
-pub fn graph(row: &HistoryRow, head: bool, cx: &App) -> impl IntoElement + use<> {
+fn last_lane(rows: &[HistoryRow]) -> usize {
+    rows.iter()
+        .flat_map(|row| {
+            std::iter::once(row.node_column)
+                .chain(row.segments.iter().map(|segment| segment.to_column))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn graph(row: &HistoryRow, head: bool, cx: &App) -> impl IntoElement + use<> {
+    draw_graph(row, head, last_lane(std::slice::from_ref(row)), 158., cx)
+}
+
+fn draw_graph(
+    row: &HistoryRow,
+    head: bool,
+    last_lane: usize,
+    lane_width: f32,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let colors = palette(cx).lanes;
     let node = row.node_column;
     let segments = row.segments.clone();
-    let column = segments
-        .iter()
-        .flat_map(|s| [s.from_column, s.to_column])
-        .max()
-        .unwrap_or(node);
-    let spacing = (158. / (column.max(1) as f32)).min(15.);
-    let width = (column as f32 * spacing) + 25.;
-    let merge = row.parent_oids.len() > 1;
+    let spacing = (lane_width / last_lane.max(1) as f32).min(17.);
+    let width = last_lane as f32 * spacing + 32.;
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let x = |col: usize| bounds.left() + px(12. + col as f32 * spacing);
+            let x = |col: usize| bounds.left() + px(16.5 + col as f32 * spacing);
             let y = |edge: RowEdge| match edge {
                 RowEdge::Top => bounds.top(),
                 RowEdge::Center => bounds.center().y,
                 RowEdge::Bottom => bounds.bottom(),
             };
             for edge in &segments {
-                let mut path = PathBuilder::stroke(px(1.55));
-                let start = point(x(edge.from_column), y(edge.from_edge));
-                let end = point(x(edge.to_column), y(edge.to_edge));
-                path.move_to(start);
-                if start.x == end.x {
-                    path.line_to(end);
-                } else {
-                    path.curve_to(end, point(end.x, start.y));
-                }
+                let mut path = PathBuilder::stroke(px(1.));
+                path.move_to(point(x(edge.from_column), y(edge.from_edge)));
+                path.line_to(point(x(edge.to_column), y(edge.to_edge)));
                 if let Ok(path) = path.build() {
                     window.paint_path(path, colors[edge.to_column % colors.len()]);
                 }
             }
             let middle = point(x(node), bounds.center().y);
             let color = colors[node % colors.len()];
-            let radius = if merge { 4.5 } else { 3.65 };
+            let radius = 4.25;
             let dot =
                 |r: f32| Bounds::new(middle - point(px(r), px(r)), size(px(2. * r), px(2. * r)));
             if head {
                 window.paint_quad(fill(dot(6.6), color.opacity(0.3)).corner_radii(px(7.)));
             }
             window.paint_quad(fill(dot(radius), color).corner_radii(px(radius)));
-            if merge {
-                let mut center = color;
-                center.l *= 0.42;
-                window.paint_quad(fill(dot(2.), center).corner_radii(px(2.)));
-            }
         },
     )
     .w(px(width))

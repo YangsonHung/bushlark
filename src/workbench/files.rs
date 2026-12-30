@@ -4,17 +4,17 @@ pub(super) use browser::Files;
 
 use std::{path::PathBuf, sync::Arc};
 
-use bushlark_core::{CommandError, CompareTarget, Whitespace, WorkingCopy};
+use bushlark_core::{CommandError, CompareTarget, FileRevision, Whitespace, WorkingCopy};
 use gpui_kit::component::{WindowExt, input::EditorState, notification::Notification};
 use gpui_kit::*;
 
 use super::{
-    Panel, Workbench,
+    Workbench,
     diff::{Content, Origin},
     tabs::Document,
 };
 use crate::settings::{language, prefs};
-use crate::ui::{form::Form, short_oid};
+use crate::ui::form::Form;
 use browser::FileAction;
 
 pub(super) fn picture_format(path: &std::path::Path) -> Option<ImageFormat> {
@@ -39,7 +39,14 @@ impl Workbench {
     ) {
         self.files
             .update(cx, |view, cx| view.set_revision(revision, w, cx));
-        self.open_panel(Panel::Files, w, cx);
+        self.show_project(w, cx);
+    }
+
+    pub(super) fn show_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_tool(super::Tool::Project, w, cx);
+        self.read_files(w, cx);
+        self.files.focus_handle(cx).focus(w, cx);
+        cx.notify();
     }
 
     pub(super) fn read_files(&self, w: &mut Window, cx: &mut Context<Self>) {
@@ -68,6 +75,24 @@ impl Workbench {
     ) {
         let revision = files.read(cx).revision.clone();
         match event {
+            FileAction::Hide => self.hide_tool(super::Tool::Project, w, cx),
+            FileAction::Locate => {
+                if let Some((path, _)) = self.selected_path(cx)
+                    && self
+                        .files
+                        .update(cx, |files, cx| files.reveal(&path, w, cx))
+                {
+                    return;
+                }
+                let tr = language(cx);
+                w.push_notification(
+                    Notification::info(tr(
+                        "No matching file in this tree.",
+                        "当前文件树中没有对应文件。",
+                    )),
+                    cx,
+                );
+            }
             FileAction::Open(path) => self.open_path(path.clone(), revision, w, cx),
             FileAction::History(path) => {
                 self.log.scope = revision.as_ref().map(|oid| format!("revision:{oid}"));
@@ -115,25 +140,33 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let name = path.to_string_lossy().to_string();
-        let title = if let Some(oid) = &revision {
-            format!("{name}  {}", short_oid(oid))
-        } else {
-            name.clone()
-        };
         if let Some(format) = picture_format(&path) {
+            let source = revision.clone();
             self.query(
                 w,
                 cx,
-                move |s| match revision {
+                move |s| match source {
                     Some(oid) => s.revision_file(&oid, &path),
                     None => s.working_bytes(&path),
                 },
                 move |this, bytes, w, cx| {
                     let image = Arc::new(Image::from_bytes(format, bytes));
-                    this.open_tab(Document::Picture { title, image }, w, cx);
+                    this.open_tab(
+                        Document::Picture {
+                            path: name,
+                            revision,
+                            image,
+                        },
+                        w,
+                        cx,
+                    );
                 },
             );
         } else if let Some(oid) = revision {
+            let file = FileRevision {
+                path: name,
+                oid: oid.clone(),
+            };
             self.query(
                 w,
                 cx,
@@ -145,7 +178,7 @@ impl Workbench {
                         .ok_or_else(|| CommandError::new("not_text", "此版本不是 UTF-8 文本。"))
                 },
                 move |this, text, w, cx| {
-                    let ext = name.rsplit('.').next().unwrap_or("").to_string();
+                    let ext = file.path.rsplit('.').next().unwrap_or("").to_string();
                     let editor = cx.new(|cx| {
                         EditorState::new(w, cx)
                             .language(ext)
@@ -154,7 +187,7 @@ impl Workbench {
                             .soft_wrap(prefs(cx).wrap)
                             .default_value(text)
                     });
-                    this.open_tab(Document::Snapshot { title, editor }, w, cx);
+                    this.open_tab(Document::Snapshot { file, editor }, w, cx);
                 },
             );
         } else if let Some(file) = self

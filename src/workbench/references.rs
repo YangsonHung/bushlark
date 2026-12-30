@@ -1,7 +1,10 @@
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use bushlark_core::{
-    HistoryRef, HistoryRefKind, RemoteRefAction, RepositoryOperation as Op, StashEntry,
+    HeadState, HistoryRef, HistoryRefKind, RemoteRefAction, RepositoryOperation as Op, StashEntry,
     StoredSource, WorktreeSession,
 };
 use gpui_kit::component::{
@@ -11,6 +14,7 @@ use gpui_kit::component::{
     input::Input,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     notification::Notification,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
@@ -20,6 +24,9 @@ use super::{
     diff::{Content, Origin},
 };
 use crate::settings::{Settings, language, save_settings};
+use crate::shortcuts::{
+    CheckoutRevision, ManageRemotes, NewShelf, NewStash, NewTag, ShowShelves, ShowWorktrees,
+};
 use crate::ui::{
     copy_text,
     form::Form,
@@ -28,11 +35,137 @@ use crate::ui::{
     tool,
 };
 
+#[derive(Default)]
+pub(super) struct BranchFolders {
+    expand_all: Option<bool>,
+    choices: HashMap<String, bool>,
+}
+
+impl BranchFolders {
+    pub(super) fn all(expanded: bool) -> Self {
+        Self {
+            expand_all: Some(expanded),
+            choices: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Folder<'a> {
+    children: BTreeMap<&'a str, Folder<'a>>,
+    pinned: Vec<&'a HistoryRef>,
+    branches: Vec<&'a HistoryRef>,
+    count: usize,
+    contains_current: bool,
+}
+
+fn named_menu_item(id: &'static str, title: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| label(title).id(id).test_support())
+        .accessibility_label(title)
+}
+
+fn reference_row(
+    id: impl Into<ElementId>,
+    indent: usize,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = palette(cx);
+    h_flex()
+        .id(id)
+        .role(Role::TreeItem)
+        .aria_selected(selected)
+        .tab_index(0)
+        .focus_visible(|row| row.bg(p.accent_light))
+        .w_full()
+        .h(px(24.))
+        .pr_1()
+        .gap(px(5.))
+        .flex_shrink_0()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .when_else(
+            selected,
+            |row| row.bg(p.accent_light),
+            |row| row.hover(|el| el.bg(p.hover)),
+        )
+        .child(
+            div()
+                .w(px(indent as f32 * 18.))
+                .max_w(relative(0.30))
+                .flex_shrink_0(),
+        )
+}
+
 impl Workbench {
     fn favorite(&self, reference: &HistoryRef, cx: &App) -> bool {
         cx.global::<Settings>().repositories[self.session.root()]
             .favorites
             .contains(&reference.id)
+    }
+
+    fn toggle_favorite(&self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let favorites = &mut cx
+            .global_mut::<Settings>()
+            .repositories
+            .get_mut(self.session.root())
+            .unwrap()
+            .favorites;
+        if !favorites.remove(id) {
+            favorites.insert(id.to_owned());
+        }
+        save_settings(w, cx);
+        cx.notify();
+    }
+
+    fn current_branch(&self, reference: &HistoryRef) -> bool {
+        reference.kind == HistoryRefKind::Local && reference.name == self.branch
+    }
+
+    fn can_delete_reference(&self, reference: &HistoryRef) -> bool {
+        match reference.kind {
+            HistoryRefKind::Local => !self.current_branch(reference),
+            HistoryRefKind::Tag => true,
+            HistoryRefKind::Remote => self
+                .data
+                .info
+                .remote_branch(&reference.name)
+                .is_some_and(|(_, branch)| !bushlark_core::protected_branch(&branch)),
+        }
+    }
+
+    fn delete_reference(&self, reference: &HistoryRef, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        match reference.kind {
+            HistoryRefKind::Local => {
+                let name = reference.name.clone();
+                let oid = reference.object_oid.clone();
+                self.op_form(
+                    Form::new(tr("Delete Branch?", "删除分支？"), tr("Delete", "删除"))
+                        .danger()
+                        .note(name.clone()),
+                    "git branch -d",
+                    w,
+                    cx,
+                    move |_| Op::DeleteBranch {
+                        name: name.clone(),
+                        oid: oid.clone(),
+                    },
+                );
+            }
+            HistoryRefKind::Tag => self.delete_tag(reference.clone(), w, cx),
+            HistoryRefKind::Remote => {
+                if let Some((index, _)) = self.data.info.remote_branch(&reference.name) {
+                    self.confirm_remote_ref(
+                        self.data.info.remotes[index].name.clone(),
+                        reference.clone(),
+                        RemoteRefAction::Delete,
+                        w,
+                        cx,
+                    );
+                }
+            }
+        }
     }
 
     pub(super) fn branch_menu(
@@ -44,7 +177,7 @@ impl Workbench {
     ) -> PopupMenu {
         let tr = language(cx);
         let name = reference.name.clone();
-        let current = reference.kind == HistoryRefKind::Local && self.branch == name;
+        let current = self.current_branch(reference);
         let selected = reference.id.clone();
         match reference.kind {
             HistoryRefKind::Local => {
@@ -184,17 +317,7 @@ impl Workbench {
             .separator()
             .item(
                 menu_item(owner, tr("Favorite", "收藏"), move |this, w, cx| {
-                    let favorites = &mut cx
-                        .global_mut::<Settings>()
-                        .repositories
-                        .get_mut(this.session.root())
-                        .unwrap()
-                        .favorites;
-                    if !favorites.remove(&favorite) {
-                        favorites.insert(favorite.clone());
-                    }
-                    save_settings(w, cx);
-                    cx.notify();
+                    this.toggle_favorite(&favorite, w, cx);
                 })
                 .checked(self.favorite(reference, cx)),
             )
@@ -223,78 +346,38 @@ impl Workbench {
                 },
             ));
         }
-        match reference.kind {
-            HistoryRefKind::Local if !current => {
-                let oid = reference.object_oid.clone();
-                menu = menu.item(
-                    menu_item(owner, tr("Delete…", "删除…"), move |this, w, cx| {
-                        let name = name.clone();
-                        let oid = oid.clone();
-                        this.op_form(
-                            Form::new(tr("Delete Branch?", "删除分支？"), tr("Delete", "删除"))
-                                .danger()
-                                .note(name.clone()),
-                            "git branch -d",
-                            w,
-                            cx,
-                            move |_| Op::DeleteBranch {
-                                name: name.clone(),
-                                oid: oid.clone(),
-                            },
-                        );
+        if !current {
+            let target = reference.clone();
+            let title = match reference.kind {
+                HistoryRefKind::Local => tr("Delete…", "删除…"),
+                HistoryRefKind::Remote => tr("Delete Remote Branch…", "删除远程分支…"),
+                HistoryRefKind::Tag => tr("Delete Local Tag…", "删除本地标签…"),
+            };
+            menu = menu
+                .when(reference.kind == HistoryRefKind::Tag, |menu| {
+                    menu.separator()
+                })
+                .item(
+                    menu_item(owner, title, move |this, w, cx| {
+                        this.delete_reference(&target, w, cx)
                     })
+                    .disabled(!self.can_delete_reference(reference))
                     .danger(),
                 );
-            }
-            HistoryRefKind::Tag => {
-                let local = reference.clone();
-                let remote = reference.clone();
-                menu = menu
-                    .separator()
-                    .item(
-                        menu_item(
-                            owner,
-                            tr("Delete Local Tag…", "删除本地标签…"),
-                            move |this, w, cx| this.delete_tag(local.clone(), w, cx),
-                        )
-                        .danger(),
-                    )
-                    .item(
-                        menu_item(
-                            owner,
-                            tr("Delete Remote Tag…", "删除远程标签…"),
-                            move |this, w, cx| {
-                                this.tag_action(remote.clone(), RemoteRefAction::Delete, w, cx);
-                            },
-                        )
-                        .disabled(self.data.info.remotes.is_empty())
-                        .danger(),
-                    );
-            }
-            HistoryRefKind::Remote => {
-                if let Some((index, branch)) = self.data.info.remote_branch(&reference.name) {
-                    let remote = self.data.info.remotes[index].name.clone();
-                    let reference = reference.clone();
-                    menu = menu.item(
-                        menu_item(
-                            owner,
-                            tr("Delete Remote Branch…", "删除远程分支…"),
-                            move |this, w, cx| {
-                                this.confirm_remote_ref(
-                                    remote.clone(),
-                                    reference.clone(),
-                                    RemoteRefAction::Delete,
-                                    w,
-                                    cx,
-                                );
-                            },
-                        )
-                        .disabled(bushlark_core::protected_branch(&branch))
-                        .danger(),
-                    );
-                }
-            }
-            _ => {}
+        }
+        if reference.kind == HistoryRefKind::Tag {
+            let remote = reference.clone();
+            menu = menu.item(
+                menu_item(
+                    owner,
+                    tr("Delete Remote Tag…", "删除远程标签…"),
+                    move |this, w, cx| {
+                        this.tag_action(remote.clone(), RemoteRefAction::Delete, w, cx);
+                    },
+                )
+                .disabled(self.data.info.remotes.is_empty())
+                .danger(),
+            );
         }
         menu
     }
@@ -302,6 +385,13 @@ impl Workbench {
     fn update_branches(&self, w: &mut Window, cx: &mut Context<Self>) {
         let tr = language(cx);
         let head = self.data.status.head.clone();
+        let selected = self
+            .log
+            .scope
+            .as_deref()
+            .and_then(|id| id.strip_prefix("refs/heads/"))
+            .unwrap_or(&self.branch)
+            .to_owned();
         self.query(
             w,
             cx,
@@ -323,7 +413,7 @@ impl Workbench {
                         .unwrap_or(tr("No upstream", "没有上游"));
                     form = form.check(
                         format!("{}  ←  {name}", branch.name),
-                        branch.name == this.branch,
+                        branch.name == selected,
                     );
                 }
                 form.open(w, cx, move |values, w, cx| {
@@ -381,205 +471,472 @@ impl Workbench {
         w.push_notification(Notification::new().message(lines.join("\n")), cx);
     }
 
-    fn branch_view(&self, cx: &Context<Self>) -> AnyElement {
+    fn branch_folders_mut(&mut self) -> &mut BranchFolders {
+        self.filtered_folders
+            .as_mut()
+            .unwrap_or(&mut self.branch_folders)
+    }
+
+    fn branch_folder(
+        &self,
+        folder: Folder<'_>,
+        name: &str,
+        path: String,
+        depth: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let state = self
+            .filtered_folders
+            .as_ref()
+            .unwrap_or(&self.branch_folders);
+        let expanded = state
+            .choices
+            .get(&path)
+            .copied()
+            .or(state.expand_all)
+            .unwrap_or(depth == 0 || folder.contains_current);
+        let key = path.clone();
+        let row = reference_row(
+            SharedString::from(format!("ref-folder-{path}")),
+            depth,
+            false,
+            cx,
+        )
+        .aria_label(name.to_owned())
+        .aria_expanded(expanded)
+        .child(
+            icon(if expanded {
+                Glyph::ChevronDown
+            } else {
+                Glyph::ChevronRight
+            })
+            .size(px(13.))
+            .text_color(p.muted),
+        )
+        .child(icon(Glyph::Folder).size(px(15.)).text_color(p.muted))
+        .child(label(name.to_owned()))
+        .when(depth == 0, |row| {
+            row.child(key_label(folder.count.to_string(), cx))
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.branch_folders_mut()
+                .choices
+                .insert(key.clone(), !expanded);
+            cx.notify();
+        }))
+        .test_support();
+        if !expanded {
+            return row.into_any_element();
+        }
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .child(row)
+            .children(
+                folder
+                    .pinned
+                    .into_iter()
+                    .map(|r| self.branch_leaf(r, depth + 1, cx)),
+            )
+            .children(folder.children.into_iter().map(|(name, child)| {
+                self.branch_folder(child, name, format!("{path}/{name}"), depth + 1, cx)
+            }))
+            .children(
+                folder
+                    .branches
+                    .into_iter()
+                    .map(|r| self.branch_leaf(r, depth + 1, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn branch_leaf(&self, reference: &HistoryRef, depth: usize, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
-        let search = self.branch_filter.read(cx).value().to_lowercase();
-        let mut list = v_flex()
-            .id("references")
-            .w_full()
-            .flex_1()
-            .overflow_y_scroll()
-            .px_1()
-            .child(
-                Button::new("scope-all")
-                    .ghost()
-                    .small()
-                    .selected(self.log.filters.all_branches)
-                    .label(tr("All branches", "全部分支"))
-                    .on_click(cx.listener(|this, _, w, cx| this.select_scope(None, true, w, cx))),
+        let id = reference.id.clone();
+        let selected = self.log.scope.as_ref() == Some(&id);
+        let current = self.current_branch(reference);
+        let favorite = self.favorite(reference, cx);
+        let (glyph, color) = match reference.kind {
+            _ if current => (Glyph::Tag, p.warn),
+            _ if favorite => (Glyph::StarFill, p.warn),
+            HistoryRefKind::Local => (Glyph::GitBranch, p.muted),
+            HistoryRefKind::Remote => (Glyph::Cloud, p.muted),
+            HistoryRefKind::Tag => (Glyph::Tag, p.muted),
+        };
+        let name = reference.name.rsplit('/').next().unwrap();
+        let full_name = if current {
+            format!("{} ({})", reference.name, tr("current", "当前"))
+        } else {
+            reference.name.clone()
+        };
+        let owner = cx.weak_entity();
+        let menu_owner = owner.clone();
+        let target = reference.clone();
+        let context = target.clone();
+        let more = tool(
+            SharedString::from(format!("ref-actions-{id}")),
+            Glyph::Ellipsis,
+            tr("Branch actions", "分支操作"),
+        )
+        .xsmall()
+        .dropdown_menu(move |menu, _, cx| {
+            menu_owner
+                .read_with(cx, |this, cx| {
+                    this.branch_menu(menu, &target, &menu_owner, cx)
+                })
+                .unwrap()
+        });
+        reference_row(
+            SharedString::from(format!("ref-{id}")),
+            depth + 1,
+            selected,
+            cx,
+        )
+        .group("branch-row")
+        .aria_label(reference.name.clone())
+        .child(icon(glyph).size(px(15.)).text_color(color))
+        .child(label(name.to_owned()).flex_1().text_ellipsis_start())
+        .when(current && favorite, |row| {
+            row.child(icon(Glyph::StarFill).size(px(14.)).text_color(p.warn))
+        })
+        .child(
+            div()
+                .when(!current && !selected, |el| {
+                    el.invisible().group_hover("branch-row", |el| el.visible())
+                })
+                .child(more),
+        )
+        .tooltip(move |w, cx| Tooltip::new(full_name.clone()).build(w, cx))
+        .on_click(
+            cx.listener(move |this, _, w, cx| this.select_scope(Some(id.clone()), false, w, cx)),
+        )
+        .test_support()
+        .context_menu(move |menu, _, cx| {
+            owner
+                .read_with(cx, |this, cx| this.branch_menu(menu, &context, &owner, cx))
+                .unwrap()
+        })
+        .into_any_element()
+    }
+
+    pub(super) fn branch_toolbar(&self, expanded: bool, cx: &Context<Self>) -> AnyElement {
+        let tr = language(cx);
+        let p = palette(cx);
+        let action = |id: &'static str, glyph, title: &'static str| {
+            tool(id, glyph, title)
+                .with_size(px(21.))
+                .size(px(25.))
+                .rounded(px(4.))
+                .flex_shrink_0()
+                .accessibility_label(title)
+        };
+        let toggle = if expanded {
+            action(
+                "hide-branches",
+                Glyph::ChevronLeft,
+                tr("Hide Branches", "隐藏分支"),
             )
-            .child(
-                Button::new("scope-head")
-                    .ghost()
-                    .small()
-                    .selected(self.log.scope.is_none() && !self.log.filters.all_branches)
-                    .label("HEAD")
-                    .on_click(cx.listener(|this, _, w, cx| this.select_scope(None, false, w, cx))),
-            );
-        for (kind, group, glyph) in [
-            (
-                HistoryRefKind::Local,
-                tr("Local", "本地分支"),
-                Glyph::GitBranch,
-            ),
-            (
-                HistoryRefKind::Remote,
-                tr("Remote", "远程分支"),
-                Glyph::Cloud,
-            ),
-            (HistoryRefKind::Tag, tr("Tags", "标签"), Glyph::Tag),
-        ] {
-            let mut refs = self
-                .data
+        } else {
+            action(
+                "branches-panel",
+                Glyph::ChevronRight,
+                tr("Show Branches", "显示分支"),
+            )
+        };
+        let divider = || {
+            div()
+                .w(px(20.))
+                .h(px(1.))
+                .my(px(3.))
+                .flex_shrink_0()
+                .bg(p.line)
+        };
+        let mut bar = v_flex()
+            .id("branch-tools")
+            .w(px(36.))
+            .h_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .items_center()
+            .overflow_y_scroll()
+            .bg(p.paper)
+            .text_color(p.muted)
+            .border_r_1()
+            .border_color(p.line)
+            .pt(px(5.))
+            .gap(px(1.))
+            .child(toggle.on_click(cx.listener(|this, _, w, cx| this.toggle_branches(w, cx))));
+        if !expanded {
+            return bar.into_any_element();
+        }
+
+        let selected = self.log.scope.as_ref().and_then(|id| {
+            self.data
                 .references
                 .iter()
-                .filter(|r| r.kind == kind && r.name.to_lowercase().contains(&search))
-                .collect::<Vec<_>>();
-            if refs.is_empty() {
-                continue;
-            }
-            refs.sort_by_key(|r| !self.favorite(r, cx));
-            let collapsed = self.collapsed.contains(group) && search.is_empty();
-            list = list.child(
-                h_flex()
-                    .id(group)
-                    .px_1()
-                    .gap_1()
-                    .h(px(27.))
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .child(
-                        icon(if collapsed {
-                            Glyph::ChevronRight
-                        } else {
-                            Glyph::ChevronDown
-                        })
-                        .size(px(13.)),
+                .find(|reference| &reference.id == id)
+        });
+        let head = self.data.status.head.oid();
+        let start = selected.map(|reference| reference.id.clone());
+        let target = selected.map(|reference| reference.oid.clone());
+        let favorite = selected.is_some_and(|reference| self.favorite(reference, cx));
+        let busy = self.busy.is_some();
+        let can_update = self
+            .data
+            .references
+            .iter()
+            .any(|r| r.kind == HistoryRefKind::Local);
+        let can_create = !busy && (selected.is_some() || head.is_some());
+        let focus = self.focus.clone();
+        let delete_title = match selected.map(|reference| reference.kind) {
+            Some(HistoryRefKind::Remote) => tr("Delete Remote Branch…", "删除远程分支…"),
+            Some(HistoryRefKind::Tag) => tr("Delete Local Tag…", "删除本地标签…"),
+            _ => tr("Delete Branch…", "删除分支…"),
+        };
+        bar = bar
+            .child(divider())
+            .child(
+                action("new-branch", Glyph::Plus, tr("New Branch…", "新建分支…"))
+                    .disabled(!can_create)
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.create_branch(start.clone(), w, cx)),
+                    ),
+            )
+            .child(
+                action(
+                    "update-branches",
+                    Glyph::ArrowDownLeft,
+                    tr("Update Branches…", "更新分支…"),
+                )
+                .disabled(busy || self.data.operation.is_some() || !can_update)
+                .on_click(cx.listener(|this, _, w, cx| this.update_branches(w, cx))),
+            )
+            .child(
+                action("delete-branch", Glyph::Trash, delete_title)
+                    .disabled(busy || !selected.is_some_and(|r| self.can_delete_reference(r)))
+                    .when_some(selected.cloned(), |button, reference| {
+                        button.on_click(cx.listener(move |this, _, w, cx| {
+                            this.delete_reference(&reference, w, cx)
+                        }))
+                    }),
+            )
+            .child(
+                action(
+                    "compare-branch",
+                    Glyph::ArrowLeftRight,
+                    tr("Compare with Current Branch", "与当前分支比较"),
+                )
+                .disabled(head.is_none() || selected.is_none_or(|r| self.current_branch(r)))
+                .when_some(selected.cloned(), |button, reference| {
+                    button.on_click(cx.listener(move |this, _, w, cx| {
+                        this.compare_branches(reference.clone(), w, cx)
+                    }))
+                }),
+            )
+            .child(
+                action(
+                    "focus-branch-search",
+                    Glyph::Search,
+                    tr("Search Branches and Tags", "搜索分支和标签"),
+                )
+                .on_click(
+                    cx.listener(|this, _, w, cx| this.branch_filter.focus_handle(cx).focus(w, cx)),
+                ),
+            )
+            .child(
+                action(
+                    "fetch-branches",
+                    Glyph::CloudDownload,
+                    tr("Fetch All Remotes", "获取所有远程仓库"),
+                )
+                .disabled(busy || self.data.info.remotes.is_empty())
+                .on_click(cx.listener(|this, _, w, cx| this.fetch_remotes(w, cx))),
+            )
+            .child(
+                action(
+                    "favorite-branch",
+                    if favorite {
+                        Glyph::StarFill
+                    } else {
+                        Glyph::Star
+                    },
+                    tr("Favorite", "收藏"),
+                )
+                .disabled(selected.is_none())
+                .selected(favorite)
+                .when_some(selected.map(|r| r.id.clone()), |button, id| {
+                    button.on_click(
+                        cx.listener(move |this, _, w, cx| this.toggle_favorite(&id, w, cx)),
                     )
-                    .child(label(group).font_weight(FontWeight::SEMIBOLD))
-                    .child(key_label(refs.len().to_string(), cx))
+                }),
+            )
+            .child(
+                action(
+                    "locate-branch",
+                    Glyph::Crosshair,
+                    tr("Show in Log", "在日志中定位"),
+                )
+                .disabled(target.is_none())
+                .when_some(target, |button, oid| {
+                    button.on_click(
+                        cx.listener(move |this, _, w, cx| this.navigate_to(oid.clone(), w, cx)),
+                    )
+                }),
+            )
+            .child(divider())
+            .child(
+                action(
+                    "branch-options",
+                    Glyph::Settings,
+                    tr("Branch Options", "分支选项"),
+                )
+                .dropdown_menu(move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .item(
+                            named_menu_item("new-tag", tr("New Tag…", "新建标签…"))
+                                .icon(icon(Glyph::Tag))
+                                .disabled(busy)
+                                .action(Box::new(NewTag)),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr("Check Out Revision…", "签出修订…"))
+                                .disabled(busy)
+                                .action(Box::new(CheckoutRevision)),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(tr("Worktrees", "工作树"))
+                                .action(Box::new(ShowWorktrees)),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr("Remotes", "远程仓库"))
+                                .action(Box::new(ManageRemotes)),
+                        )
+                }),
+            );
+        for (id, glyph, title, expand) in [
+            (
+                "expand-branches",
+                Glyph::ChevronsUpDown,
+                tr("Expand All", "全部展开"),
+                true,
+            ),
+            (
+                "collapse-branches",
+                Glyph::ChevronsDownUp,
+                tr("Collapse All", "全部折叠"),
+                false,
+            ),
+        ] {
+            bar = bar.child(
+                action(id, glyph, title)
+                    .disabled(self.data.references.is_empty())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.collapsed.remove(group) {
-                            this.collapsed.insert(group.to_owned());
-                        }
+                        *this.branch_folders_mut() = BranchFolders::all(expand);
                         cx.notify();
                     })),
             );
-            if collapsed {
-                continue;
-            }
-            let mut prefix = String::new();
-            for reference in refs {
-                let selected = self.log.scope.as_ref() == Some(&reference.id);
-                let current = kind == HistoryRefKind::Local && self.branch == reference.name;
-                let (folder, leaf) = reference
-                    .name
-                    .rsplit_once('/')
-                    .unwrap_or(("", &reference.name));
-                if !folder.is_empty() && prefix != folder {
-                    list = list.child(
-                        h_flex()
-                            .h(px(24.))
-                            .gap_1()
-                            .pl_4()
-                            .flex_shrink_0()
-                            .text_color(p.muted)
-                            .child(icon(Glyph::Folder))
-                            .child(label(folder.to_owned())),
-                    );
+        }
+        bar.into_any_element()
+    }
+
+    pub(super) fn branch_view(&self, cx: &Context<Self>) -> AnyElement {
+        let tr = language(cx);
+        let p = palette(cx);
+        let search = self.branch_filter.read(cx).value().to_lowercase();
+        let head = match self.data.status.head {
+            HeadState::Detached { .. } => tr("HEAD (Detached)", "HEAD（已分离）"),
+            _ => tr("HEAD (Current Branch)", "HEAD（当前分支）"),
+        };
+        let mut list = v_flex()
+            .id("references")
+            .role(Role::Tree)
+            .aria_label(tr("Branches and tags", "分支和标签"))
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_1();
+        for (id, name, glyph, all) in [
+            (
+                "scope-all",
+                tr("All branches", "全部分支"),
+                Glyph::GitGraph,
+                true,
+            ),
+            ("scope-head", head, Glyph::GitCommitHorizontal, false),
+        ] {
+            let selected = self.log.scope.is_none() && self.log.filters.all_branches == all;
+            list = list.child(
+                reference_row(id, 1, selected, cx)
+                    .aria_label(name)
+                    .child(icon(glyph).size(px(15.)).text_color(p.muted))
+                    .child(label(name))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.select_scope(None, all, w, cx)),
+                    )
+                    .test_support(),
+            );
+        }
+
+        for (kind, group, path) in [
+            (HistoryRefKind::Local, tr("Local", "本地分支"), "refs/heads"),
+            (
+                HistoryRefKind::Remote,
+                tr("Remote", "远程分支"),
+                "refs/remotes",
+            ),
+            (HistoryRefKind::Tag, tr("Tags", "标签"), "refs/tags"),
+        ] {
+            let mut root = Folder::default();
+            for reference in self.data.references.iter().filter(|r| r.kind == kind) {
+                if !search.is_empty() && !reference.name.to_lowercase().contains(&search) {
+                    continue;
                 }
-                prefix = folder.into();
-                let id = reference.id.clone();
-                let name = leaf.to_owned();
-                let owner = cx.weak_entity();
-                let menu_owner = owner.clone();
-                let target = reference.clone();
-                let context = target.clone();
-                let more = tool(
-                    SharedString::from(format!("ref-actions-{id}")),
-                    Glyph::Ellipsis,
-                    tr("Branch actions", "分支操作"),
-                )
-                .xsmall()
-                .dropdown_menu(move |menu, _, cx| {
-                    menu_owner
-                        .read_with(cx, |this, cx| {
-                            this.branch_menu(menu, &target, &menu_owner, cx)
-                        })
-                        .unwrap()
-                });
-                list = list.child(
-                    h_flex()
-                        .id(SharedString::from(format!("ref-{id}")))
-                        .pl(px(if folder.is_empty() { 18. } else { 34. }))
-                        .pr_1()
-                        .gap_1()
-                        .h(px(25.))
-                        .flex_shrink_0()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .when_else(
-                            selected,
-                            |el| el.bg(p.accent_light),
-                            |el| el.hover(|el| el.bg(p.hover)),
-                        )
-                        .child(
-                            icon(if current { Glyph::Check } else { glyph })
-                                .size(px(14.))
-                                .text_color(if current { p.patch_add } else { p.muted }),
-                        )
-                        .child(
-                            label(name)
-                                .flex_1()
-                                .when(current, |el| el.font_weight(FontWeight::SEMIBOLD)),
-                        )
-                        .when(self.favorite(reference, cx), |el| {
-                            el.child(icon(Glyph::Star).text_color(p.warn))
-                        })
-                        .child(more)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.select_scope(Some(id.clone()), false, w, cx)
-                        }))
-                        .context_menu(move |menu, _, cx| {
-                            owner
-                                .read_with(cx, |this, cx| {
-                                    this.branch_menu(menu, &context, &owner, cx)
-                                })
-                                .unwrap()
-                        }),
-                );
+                root.count += 1;
+                let current = self.current_branch(reference);
+                let mut folder = &mut root;
+                if let Some((parent, _)) = reference.name.rsplit_once('/') {
+                    for part in parent.split('/') {
+                        folder = folder.children.entry(part).or_default();
+                        folder.contains_current |= current;
+                    }
+                }
+                if current || self.favorite(reference, cx) {
+                    folder.pinned.push(reference);
+                } else {
+                    folder.branches.push(reference);
+                }
+            }
+            if root.count > 0 {
+                list = list.child(self.branch_folder(root, group, path.into(), 0, cx));
             }
         }
         v_flex()
             .size_full()
+            .bg(p.paper)
+            .font_family(Region::Sidebar.font(cx))
+            .text_size(px(13.))
             .child(
                 h_flex()
-                    .gap_1()
-                    .p_2()
+                    .w_full()
+                    .px(px(4.))
+                    .h(px(36.))
+                    .flex_shrink_0()
                     .child(
                         Input::new(&self.branch_filter)
+                            .id("branch-search")
+                            .aria_label(tr("Search branches and tags", "搜索分支和标签"))
+                            .flex_1()
+                            .min_w_0()
                             .small()
+                            .min_h(px(30.))
+                            .text_size(px(13.))
+                            .rounded(px(4.))
                             .cleanable(true)
-                            .prefix(icon(Glyph::Search)),
-                    )
-                    .child(
-                        tool(
-                            "update-branches",
-                            Glyph::ArrowDownLeft,
-                            tr("Update Branches…", "更新分支…"),
-                        )
-                        .disabled(
-                            self.busy.is_some()
-                                || !self
-                                    .data
-                                    .references
-                                    .iter()
-                                    .any(|r| r.kind == HistoryRefKind::Local),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.update_branches(w, cx))),
-                    )
-                    .child(
-                        tool(
-                            "new-branch",
-                            Glyph::GitBranchPlus,
-                            tr("New Branch", "新建分支"),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.create_branch(None, w, cx))),
-                    )
-                    .child(
-                        tool("new-tag", Glyph::Tag, tr("New Tag", "新建标签"))
-                            .on_click(cx.listener(|this, _, w, cx| this.create_tag(None, w, cx))),
+                            .prefix(icon(Glyph::Search).size(px(14.)).text_color(p.muted)),
                     ),
             )
             .when_some(self.deleted_tag.clone(), |panel, tag| {
@@ -985,21 +1342,28 @@ impl Workbench {
     pub(super) fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
+        let commit_panel = matches!(self.panel, Panel::Changes | Panel::Stashes | Panel::Shelves);
         let mut header = h_flex()
             .w_full()
             .h(px(40.))
             .flex_shrink_0()
-            .px_2()
-            .gap(px(4.))
+            .pl(px(8.))
+            .pr(px(10.))
+            .gap(px(2.))
+            .text_size(px(13.))
             .border_b_1()
             .border_color(p.line);
-        if matches!(self.panel, Panel::Changes | Panel::Stashes | Panel::Shelves) {
+        if commit_panel {
             let count = self.data.info.stashes.len();
             for (panel, id, title) in [
                 (Panel::Changes, "commit-page", tr("Commit", "提交")),
                 (Panel::Stashes, "stash-page", tr("Stash", "贮藏")),
+                (Panel::Shelves, "shelf-page", tr("Shelf", "搁置")),
             ] {
                 let active = self.panel == panel;
+                if panel == Panel::Shelves && !active {
+                    continue;
+                }
                 header = header.child(
                     h_flex()
                         .id(id)
@@ -1010,14 +1374,14 @@ impl Workbench {
                         .aria_label(title)
                         .cursor_pointer()
                         .gap_1()
-                        .px(px(9.))
-                        .h(px(24.))
-                        .rounded(px(6.))
+                        .px(px(8.))
+                        .h(px(28.))
+                        .rounded(px(5.))
                         .border_1()
-                        .border_color(if active { p.line } else { transparent_black() })
+                        .border_color(transparent_black())
                         .when_else(
                             active,
-                            |el| el.bg(p.paper),
+                            |el| el.bg(p.accent_light).border_color(p.accent.opacity(0.35)),
                             |el| el.hover(|el| el.bg(p.hover)),
                         )
                         .child(label(title))
@@ -1028,11 +1392,7 @@ impl Workbench {
                         .test_support(),
                 );
             }
-            header = header.child(div().flex_1()).child(
-                tool("open-shelf", Glyph::Layers, tr("Shelf", "搁置"))
-                    .selected(self.panel == Panel::Shelves)
-                    .on_click(cx.listener(|this, _, w, cx| this.open_panel(Panel::Shelves, w, cx))),
-            );
+            header = header.child(div().flex_1());
         } else {
             header = header.child(
                 label(self.panel.name(tr))
@@ -1047,9 +1407,7 @@ impl Workbench {
             .p_1()
             .gap_1();
         let body = match self.panel {
-            Panel::Files => self.files.clone().into_any_element(),
             Panel::Changes => self.changes_view(cx),
-            Panel::Branches => self.branch_view(cx),
             Panel::Stashes => {
                 header = header
                     .child(
@@ -1137,6 +1495,42 @@ impl Workbench {
                 list.children(self.remote_items(cx)).into_any_element()
             }
         };
+        if commit_panel {
+            let focus = self.focus.clone();
+            let shelf = self.panel == Panel::Shelves;
+            header = header.child(
+                tool(
+                    "sidebar-options",
+                    Glyph::EllipsisVertical,
+                    tr("More Actions", "更多操作"),
+                )
+                .size(px(24.))
+                .dropdown_menu(move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .item(
+                            named_menu_item("open-shelf", tr("Shelf", "搁置"))
+                                .checked(shelf)
+                                .action(Box::new(ShowShelves)),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(tr("Stash Changes…", "贮藏更改…"))
+                                .action(Box::new(NewStash)),
+                        )
+                        .item(
+                            PopupMenuItem::new(tr("Shelve Changes…", "搁置更改…"))
+                                .action(Box::new(NewShelf)),
+                        )
+                }),
+            );
+        }
+        header = header.child(
+            tool("hide-sidebar", Glyph::Minus, tr("Hide Panel", "隐藏面板"))
+                .size(px(24.))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.hide_tool(super::Tool::Commit, w, cx);
+                })),
+        );
         v_flex()
             .size_full()
             .bg(p.surface)

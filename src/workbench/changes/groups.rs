@@ -112,7 +112,7 @@ impl Tree {
             let nodes = file_tree(
                 indices.iter().map(|&i| files[i].path.as_str()),
                 prefs.flat_changes,
-                &HashSet::new(),
+                |_| true,
             );
             for node in nodes {
                 match node {

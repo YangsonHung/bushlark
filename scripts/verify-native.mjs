@@ -47,9 +47,9 @@ function init(name) {
   return path;
 }
 
-async function withWindow(repo, check, settings = env.BUSHLARK_TEST_HOME) {
+async function withWindow(repo, check, settings = env.BUSHLARK_TEST_HOME, extraEnv = {}) {
   const app = spawn(binary, [repo].flat(), {
-    cwd: root, env: { ...env, BUSHLARK_TEST_HOME: settings }, stdio: ["pipe", "pipe", "inherit"],
+    cwd: root, env: { ...env, ...extraEnv, BUSHLARK_TEST_HOME: settings }, stdio: ["pipe", "pipe", "inherit"],
   });
   const exit = once(app, "exit");
   const replies = createInterface({ input: app.stdout })[Symbol.asyncIterator]();
@@ -202,6 +202,220 @@ async function projectWindows() {
     await ready("recent-0");
   }, settings);
   console.log("PASS  project menu opens, filters, reuses and closes independent windows without losing drafts");
+}
+
+async function projectTrees() {
+  const repo = init("project-trees");
+  mkdirSync(join(repo, "src", "nested"), { recursive: true });
+  writeFileSync(join(repo, "src", "nested", "example.rs"), "example\n");
+  writeFileSync(join(repo, "src", "lib.rs"), "lib\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "source");
+  const base = git(repo, "rev-parse", "HEAD").slice(0, 8);
+  git(repo, "branch", "team/feature/topic");
+  writeFileSync(join(repo, "README.md"), "readme\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "docs");
+  const head = git(repo, "rev-parse", "HEAD").slice(0, 8);
+
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    await ready("copy-oid", head);
+    await ready("commit-page");
+    await ready("branch-search");
+    await ready("project-path-0", "src");
+    assert.equal((await command("find label:src/nested")).count, 0);
+    await click("project-path-0");
+    await ready("project-path-1", "src/nested");
+    assert.equal((await command("find label:src/nested/example.rs")).count, 0);
+    await click("project-path-1");
+    await ready("project-path-2", "src/nested/example.rs");
+    await click("project-path-0");
+    await until("find label:src/nested", state => state.count === 0);
+
+    await click("hide-project");
+    await until("find id:project-root", state => state.count === 0);
+    await ready("commit-page");
+    await click("files-panel");
+    await ready("project-root");
+    await click("hide-branches");
+    await until("find id:branch-search", state => state.count === 0);
+    await ready("project-root");
+    await click("branches-panel");
+    const topic = "ref-refs/heads/team/feature/topic";
+    await click("ref-folder-refs/heads/team");
+    await click("ref-folder-refs/heads/team/feature");
+    await click(topic);
+    await ready("copy-oid", base);
+    await click("new-log-tab");
+    await ready("copy-oid", head);
+    await click("tab-log");
+    await ready("copy-oid", base);
+    await click("close-log-1");
+    await until("find id:tab-log-1", state => state.count === 0);
+    assert.equal(git(repo, "branch", "--show-current").trim(), "main");
+    await click("ref-folder-refs/heads/team");
+    await until("find id:" + topic, state => state.count === 0);
+    await click("branch-search");
+    await command("type feature/topic");
+    await ready(topic);
+    await command("key cmd-a backspace");
+    await until("find id:" + topic, state => state.count === 0);
+    await click("clear-scope");
+    await ready("copy-oid", head);
+    await click("history-paths");
+    await ready("path-item-0", "src");
+    await click("path-item-0");
+    await ready("copy-oid", base);
+    await click("history-user");
+    await click("user-item-0");
+    await ready("clear-user");
+    await click("clear-paths");
+    await ready("copy-oid", head);
+    await ready("clear-user");
+    await command("resize 800 580");
+    await ready("hide-branches");
+    await click("hide-branches");
+    await ready("project-root");
+    await click("inspect");
+    await ready("copy-oid", head);
+    await click("inspect");
+    await ready("project-root");
+    await ready("commit-page");
+  });
+  console.log("PASS  file and branch folders toggle independently and log filters clear one at a time");
+}
+
+async function locateProjectFile() {
+  const repo = init("locate-file");
+  const settings = join(root, "locate-settings");
+  mkdirSync(settings);
+  writeFileSync(join(settings, "settings.json"), JSON.stringify({
+    repositories: { [repo]: { rail: { groups: [["Commit"], [], ["Project", "Terminal", "Git"]] } } },
+  }));
+  writeFileSync(join(repo, "alpha.txt"), "first");
+  writeFileSync(join(repo, "bravo.png"), readFileSync(join(project, "resources/icons/icon.png")));
+  writeFileSync(join(repo, "charlie.txt"), "last");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "files");
+  await withWindow(repo, async ({ command, click, ready }) => {
+    await ready("copy-oid");
+    assert.equal((await command("find id:project-root")).count, 0);
+    await click("revision-file-0");
+    await command("key cmd-3");
+    await command("type bravo.png");
+    await command("wait 300");
+    await command("key enter");
+    await ready("close-tab-0");
+    await click("files-panel");
+    await ready("project-path-0", "alpha.txt");
+    await click("locate-project");
+    assert((await ready("project-path-1", "bravo.png")).elements[0].selected);
+    await click("tab-log");
+    await click("summary-0", "right");
+    await command('click label:"Browse Files at Revision"');
+    await ready("reset-tree");
+    await click("project-path-2", "count=2");
+    await ready("close-tab-1");
+    await click("project-path-0");
+    await click("locate-project");
+    assert((await ready("project-path-2", "charlie.txt")).elements[0].selected);
+  }, settings);
+  console.log("PASS  search works with Project hidden and Locate follows images and historical files");
+}
+
+async function logTabSelection() {
+  const repo = init("log-tabs");
+  const commits = Array.from({ length: 222 }, (_, i) =>
+    `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> ${1700000000 + i} +0000\ndata 3\nrow\n\n`);
+  execFileSync("/usr/bin/git", ["-C", repo, "fast-import", "--quiet"], { env, input: commits.join("") });
+  const first = git(repo, "rev-parse", "HEAD~221").slice(0, 8);
+  const head = git(repo, "rev-parse", "HEAD").slice(0, 8);
+  await withWindow(repo, async ({ command, click, ready }) => {
+    await ready("copy-oid", head);
+    await click("summary-0");
+    await command("key end");
+    await ready("summary-199");
+    for (let i = 0; i < 20; i++) {
+      await command("wait 100");
+      await command("key end");
+      if ((await command("find id:summary-221")).count) break;
+    }
+    await ready("copy-oid", first);
+    await click("new-log-tab");
+    await ready("copy-oid", head);
+    await click("tab-log");
+    await ready("copy-oid", first);
+    await ready("summary-221");
+  });
+  console.log("PASS  switching log tabs restores the exact commit beyond the first page");
+}
+
+async function dockTools() {
+  const repo = init("tool-layout");
+  const settings = join(root, "tool-settings");
+  const shell = { HOME: root, SHELL: "/bin/sh", ENV: "", ZDOTDIR: root };
+  git(repo, "commit", "--allow-empty", "-qm", "base");
+  await withWindow(repo, async ({ command, ready }) => {
+    await ready("project-root");
+    await command("drag id:files-panel to id:changes-panel steps=10");
+    const folder = await ready("files-panel");
+    const commit = await ready("changes-panel");
+    assert(folder.elements[0].bounds.y < commit.elements[0].bounds.y);
+    const project = await ready("project-root");
+    const changes = await ready("commit-page");
+    assert(project.elements[0].bounds.y < changes.elements[0].bounds.y);
+    assert.equal((await command("find id:terminal-screen")).count, 0);
+  }, settings, shell);
+  await withWindow(repo, async ({ command, click, ready, until }) => {
+    const project = await ready("project-root");
+    const changes = await ready("commit-page");
+    assert(project.elements[0].bounds.y < changes.elements[0].bounds.y);
+    await click("terminal");
+    const terminal = await ready("terminal-screen");
+    const search = await ready("log-search");
+    assert(terminal.elements[0].bounds.y > changes.elements[0].bounds.y);
+    assert(terminal.elements[0].bounds.x < search.elements[0].bounds.x);
+    assert(terminal.elements[0].bounds.x + terminal.elements[0].bounds.width >
+      search.elements[0].bounds.x + search.elements[0].bounds.width);
+    await command("type export CHECK_DOCK=kept");
+    await command("key enter");
+    await click("console");
+    await ready("git-console");
+    await until("find id:terminal-screen", state => state.count === 0);
+    await ready("log-search");
+    await command("resize 760 480");
+    await command("key cmd-0");
+    await ready("commit-page");
+    await until("find id:project-root", state => state.count === 0);
+    await click("terminal");
+    await ready("terminal-screen");
+    await ready("commit-page");
+    await command("resize 1220 740");
+    await ready("project-root");
+    await ready("commit-page");
+    await click("terminal-screen");
+    await command("type echo $CHECK_DOCK > .git/session && pwd > .git/cwd");
+    await command("key enter");
+    const cwd = join(repo, ".git", "cwd");
+    await until("windows", () => existsSync(cwd) && readFileSync(cwd, "utf8").trim());
+    assert.equal(realpathSync(readFileSync(cwd, "utf8").trim()), repo);
+    assert.equal(readFileSync(join(repo, ".git", "session"), "utf8").trim(), "kept");
+    await command("type stty raw -echo && touch .git/ready && dd bs=1 count=4 of=.git/keys 2>/dev/null && stty sane && touch .git/done");
+    await command("key enter");
+    await until("windows", () => existsSync(join(repo, ".git/ready")));
+    await command("key tab");
+    await command("key shift-tab");
+    await until("windows", () => existsSync(join(repo, ".git/done")));
+    assert.equal(readFileSync(join(repo, ".git/keys"), "utf8"), "\t\x1b[Z");
+    await command("type exit");
+    await command("key enter");
+    await click("hide-terminal");
+    await click("notifications");
+    const notifications = await ready("git-activity");
+    assert(notifications.elements[0].bounds.x > search.elements[0].bounds.x);
+    await click("hide-activity");
+  }, settings, shell);
+  console.log("PASS  toolbar order persists and bottom terminal keeps its session across Git switches");
 }
 
 async function appearancePreview() {
@@ -819,7 +1033,7 @@ async function stalePull() {
     git(repo, "switch", "-q", "topic");
     await click("submit");
     await until("find id:submit", reply => reply.count === 0);
-    await click("branches-panel");
+    await ready("branch-search");
     await ready("ref-actions-refs/heads/topic");
     await ready("copy-oid", old.slice(0, 8));
     assert.equal(git(repo, "symbolic-ref", "--short", "HEAD").trim(), "topic");
@@ -914,6 +1128,10 @@ async function switchDuringCommit() {
 try {
   await launcherRoundTrip();
   await projectWindows();
+  await projectTrees();
+  await locateProjectFile();
+  await logTabSelection();
+  await dockTools();
   await appearancePreview();
   await stagedCommitDuringPreview();
   await treeIndexSelection();

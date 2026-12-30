@@ -1,25 +1,36 @@
-use bushlark_core::{HistoryFilters, HistoryRefKind, HistoryRow};
+use bushlark_core::{HistoryFilters, HistoryRow, IntegrationAction};
 use gpui_kit::component::{
-    Selectable, Sizable, WindowExt,
-    button::{Button, ButtonVariants},
-    h_flex,
-    input::Input,
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
-    notification::Notification,
+    Disableable, Selectable, Sizable, h_flex,
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
-use super::{day_string, graph, parse_day};
-use crate::settings::{Settings, language, prefs, save_settings};
+use super::{draw_graph, last_lane};
+use crate::settings::{Preferences, Settings, language, prefs, save_settings};
 use crate::ui::{
     copy_text,
     form::Form,
     icon, key_label, label, menu_item, short_oid,
     theme::{Region, palette},
-    timestamp, tool,
+    tool,
 };
 use crate::workbench::Workbench;
+
+fn log_date(seconds: i64, cx: &App) -> String {
+    let Some(time) = chrono::DateTime::from_timestamp(seconds, 0) else {
+        return String::new();
+    };
+    let time = time.with_timezone(&chrono::Local);
+    let tr = language(cx);
+    let days = chrono::Local::now().date_naive() - time.date_naive();
+    match days.num_days() {
+        0 => format!("{} {}", tr("Today", "今天"), time.format("%H:%M")),
+        1 => format!("{} {}", tr("Yesterday", "昨天"), time.format("%H:%M")),
+        _ => time.format("%Y-%m-%d %H:%M").to_string(),
+    }
+}
 
 impl Workbench {
     pub(in crate::workbench) fn load_log(
@@ -52,7 +63,7 @@ impl Workbench {
         } else {
             None
         };
-        let previous = self.log.selected_oid();
+        let restore_index = self.log.restore_selection.as_ref().map(|(index, _)| *index);
         let scope = self.log.scope.clone();
         let mut filters = self.log.filters.clone();
         if self.log.bookmarks_only {
@@ -69,11 +80,19 @@ impl Workbench {
         let session = self.session.clone();
         let epoch = self.epoch;
         let task = cx.background_executor().spawn(async move {
-            if next {
-                session.read_history_page(history.as_deref(), None)
-            } else {
-                session.read_history_page_with_filters(None, scope.as_deref(), Some(&filters))
+            if let Some(id) = history {
+                return session.read_history_page(Some(&id), None);
             }
+            let mut page =
+                session.read_history_page_with_filters(None, scope.as_deref(), Some(&filters))?;
+            if let Some(index) = restore_index {
+                while !page.exhausted && page.rows.len() <= index {
+                    let more = session.read_history_page(Some(&page.history_id), None)?;
+                    page.rows.extend(more.rows);
+                    page.exhausted = more.exhausted;
+                }
+            }
+            Ok(page)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -91,24 +110,34 @@ impl Workbench {
                             .as_mut()
                             .filter(|old| old.history_id == page.history_id)
                         {
+                            this.log.last_lane = this.log.last_lane.max(last_lane(&page.rows));
                             old.rows.extend(page.rows);
                             old.exhausted = page.exhausted;
                         }
                     }
                     Ok(page) => {
-                        let selected = previous
-                            .and_then(|id| page.rows.iter().position(|row| row.oid == id))
-                            .unwrap_or(0);
+                        let selected = match this.log.restore_selection.take() {
+                            Some((_, oid)) => page.rows.iter().position(|row| row.oid == oid),
+                            None => this
+                                .log
+                                .selected_oid()
+                                .and_then(|id| page.rows.iter().position(|row| row.oid == id))
+                                .or(Some(0)),
+                        };
+                        this.log.last_lane = last_lane(&page.rows);
                         this.log.page = Some(page);
                         this.log.selected = None;
                         this.log.compare = None;
                         this.log.details = None;
                         this.log.identity = None;
                         this.log.file = None;
-                        this.select_commit(selected, false, window, cx);
+                        if let Some(index) = selected {
+                            this.select_commit(index, false, window, cx);
+                        }
                     }
                     Err(error) => {
                         if !next {
+                            this.log.restore_selection = None;
                             this.log.page = None;
                             this.log.details = None;
                             this.log.selected = None;
@@ -154,23 +183,27 @@ impl Workbench {
         self.log
             .scroll
             .scroll_to_item(index, ScrollStrategy::Nearest);
-        let current = id.clone();
-        let selected = oid.clone();
         self.query(
             window,
             cx,
             move |session| {
-                let details = session.read_commit_details(&id, &oid)?;
+                let details = match session.read_commit_details(&id, &oid) {
+                    Err(error) if error.code == "stale_history" => return Ok(None),
+                    result => result?,
+                };
                 let identity = session.commit_identity(&oid)?;
-                Ok((details, identity))
+                Ok(Some((details, identity)))
             },
-            move |this, (details, identity), _, _| {
+            |this, result, _, _| {
+                let Some((details, identity)) = result else {
+                    return;
+                };
                 if this
                     .log
                     .page
                     .as_ref()
-                    .is_some_and(|page| page.history_id == current)
-                    && this.log.current().is_some_and(|row| row.oid == selected)
+                    .is_some_and(|page| page.history_id == details.history_id)
+                    && this.log.current().is_some_and(|row| row.oid == details.oid)
                 {
                     this.log.identity = Some(identity);
                     this.log.details = Some(details);
@@ -221,18 +254,25 @@ impl Workbench {
         let hash =
             value.len() >= 4 && value.len() <= 64 && value.bytes().all(|c| c.is_ascii_hexdigit());
         if hash {
-            let revision = value.clone();
-            self.query(
-                window,
-                cx,
-                move |session| session.resolve_commit(&revision),
-                |this, oid, w, cx| this.navigate_to(oid, w, cx),
-            );
-            return;
+            return self.go_to_revision(value, window, cx);
         }
         self.log.filters.text = value;
         self.log.selected = None;
         self.load_log(false, window, cx);
+    }
+
+    fn go_to_revision(&self, revision: String, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active_log;
+        self.query(
+            window,
+            cx,
+            move |session| session.resolve_commit(&revision),
+            move |this, oid, w, cx| {
+                if tab == this.active_log {
+                    this.navigate_to(oid, w, cx);
+                }
+            },
+        );
     }
 
     fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,65 +286,20 @@ impl Workbench {
         self.load_log(false, window, cx);
     }
 
-    fn filter_form(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let tr = language(cx);
-        let f = &self.log.filters;
-        let owner = cx.weak_entity();
-        Form::new(tr("Filter Commits", "筛选提交"), tr("Apply", "应用"))
-            .field(tr("Author", "作者"), f.author.clone().unwrap_or_default())
-            .field(
-                tr("Since (YYYY-MM-DD)", "开始日期 (YYYY-MM-DD)"),
-                day_string(f.since),
-            )
-            .field(
-                tr("Until (YYYY-MM-DD)", "结束日期 (YYYY-MM-DD)"),
-                day_string(f.until),
-            )
-            .field(
-                tr("Path relative to repository", "仓库内路径"),
-                f.path.clone().unwrap_or_default(),
-            )
-            .check(tr("Match case", "区分大小写"), f.match_case)
-            .check(tr("Regular expression", "正则表达式"), f.regex)
-            .open(window, cx, move |values, w, cx| {
-                let field =
-                    |i: usize| (!values.fields[i].is_empty()).then(|| values.fields[i].clone());
-                let since = parse_day(&values.fields[1], false);
-                let until = parse_day(&values.fields[2], true);
-                if field(1).is_some() != since.is_some()
-                    || field(2).is_some() != until.is_some()
-                    || since.zip(until).is_some_and(|(a, b)| a > b)
-                {
-                    w.push_notification(
-                        Notification::warning(tr(
-                            "Enter a valid date range.",
-                            "请输入有效的日期范围。",
-                        )),
-                        cx,
-                    );
-                    return false;
-                }
-                let _ = owner.update(cx, |this, cx| {
-                    let filters = &mut this.log.filters;
-                    filters.author = field(0);
-                    filters.path = field(3);
-                    filters.lines = None;
-                    filters.follow = false;
-                    filters.since = since;
-                    filters.until = until;
-                    filters.match_case = values.checks[0];
-                    filters.regex = values.checks[1];
-                    this.search_log(w, cx);
-                });
-                true
-            });
+    pub(in crate::workbench) fn scope_name(&self, cx: &App) -> String {
+        self.log_title(self.log.scope.as_deref(), self.log.filters.all_branches, cx)
     }
 
-    pub(in crate::workbench) fn scope_name(&self, cx: &App) -> String {
-        if self.log.filters.all_branches {
+    pub(in crate::workbench) fn log_title(
+        &self,
+        scope: Option<&str>,
+        all: bool,
+        cx: &App,
+    ) -> String {
+        if all {
             return language(cx)("All branches", "全部分支").into();
         }
-        match self.log.scope.as_deref() {
+        match scope {
             Some(id) if id.starts_with("revision:") => short_oid(&id[9..]).into(),
             Some(id) => self
                 .data
@@ -317,60 +312,9 @@ impl Workbench {
         }
     }
 
-    pub(in crate::workbench) fn scope_menu(
-        &self,
-        mut menu: PopupMenu,
-        cx: &App,
-        owner: WeakEntity<Self>,
-    ) -> PopupMenu {
-        let tr = language(cx);
-        menu = menu
-            .max_h(px(440.))
-            .scrollable(true)
-            .item(
-                menu_item(&owner, "HEAD", |this, w, cx| {
-                    this.select_scope(None, false, w, cx)
-                })
-                .checked(self.log.scope.is_none() && !self.log.filters.all_branches),
-            )
-            .item(
-                menu_item(&owner, tr("All branches", "全部分支"), |this, w, cx| {
-                    this.select_scope(None, true, w, cx)
-                })
-                .checked(self.log.filters.all_branches),
-            );
-        for reference in &self.data.references {
-            let id = reference.id.clone();
-            let glyph = match reference.kind {
-                HistoryRefKind::Tag => Glyph::Tag,
-                HistoryRefKind::Remote => Glyph::Cloud,
-                HistoryRefKind::Local => Glyph::GitBranch,
-            };
-            menu = menu.item(
-                menu_item(&owner, reference.name.clone(), move |this, w, cx| {
-                    this.select_scope(Some(id.clone()), false, w, cx)
-                })
-                .icon(icon(glyph))
-                .checked(self.log.scope.as_deref() == Some(&reference.id)),
-            );
-        }
-        menu
-    }
-
     fn log_toolbar(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
-        let owner = cx.weak_entity();
-        let scope = Button::new("history-scope")
-            .ghost()
-            .small()
-            .icon(icon(Glyph::GitBranch))
-            .child(label(self.scope_name(cx)).max_w(px(120.)))
-            .dropdown_menu(move |menu, _, cx| {
-                owner
-                    .read_with(cx, |this, cx| this.scope_menu(menu, cx, owner.clone()))
-                    .unwrap()
-            });
         let f = &self.log.filters;
         let owner = cx.weak_entity();
         let options = [
@@ -384,6 +328,7 @@ impl Workbench {
             Glyph::ArrowDownWideNarrow,
             tr("Graph options", "图形选项"),
         )
+        .with_size(px(20.))
         .dropdown_menu(move |mut menu, _, _| {
             for (i, (title, on)) in options.iter().copied().enumerate() {
                 menu = menu.item(
@@ -402,41 +347,80 @@ impl Workbench {
             }
             menu
         });
-        h_flex()
-            .h(px(36.))
-            .w_full()
-            .gap_1()
-            .px_2()
+        let owner = cx.weak_entity();
+        let details = self.details_visible(window);
+        let branches = self.branches_visible(window);
+        let display = prefs(cx);
+        type SetHidden = fn(&mut Preferences, bool);
+        let columns: [(_, _, SetHidden); 3] = [
+            (
+                tr("Show author", "显示作者"),
+                display.hide_author,
+                |p, v| p.hide_author = v,
+            ),
+            (
+                tr("Show date", "显示日期"),
+                display.hide_date,
+                |p, v| p.hide_date = v,
+            ),
+            (
+                tr("Show hash", "显示提交哈希"),
+                display.hide_hash,
+                |p, v| p.hide_hash = v,
+            ),
+        ];
+        let view = tool("log-options", Glyph::Eye, tr("View options", "视图选项"))
+            .with_size(px(20.))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu
+                    .item(
+                        menu_item(
+                            &owner,
+                            tr("Show branches", "显示分支"),
+                            |this, w, cx| this.toggle_branches(w, cx),
+                        )
+                        .checked(branches),
+                    )
+                    .item(
+                        menu_item(&owner, tr("Show details", "显示详情"), |this, w, cx| {
+                            this.toggle_details(w, cx);
+                        })
+                        .checked(details),
+                    )
+                    .separator();
+                for (title, hidden, set_hidden) in columns {
+                    menu = menu.item(PopupMenuItem::new(title).checked(!hidden).on_click(
+                        move |_, w, cx| {
+                            cx.global_mut::<Settings>()
+                                .update_preferences(|p| set_hidden(p, !hidden));
+                            save_settings(w, cx);
+                            cx.refresh_windows();
+                        },
+                    ));
+                }
+                menu
+            });
+        let pick = self
+            .log
+            .current()
+            .is_some_and(|row| self.data.status.head.oid() != Some(&row.oid));
+        let go_to = tr("Go to Hash or Branch…", "跳转到提交或分支…");
+        let tools = h_flex()
+            .flex_grow(1.)
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(p.line)
-            .child(
-                div().flex_1().min_w(px(72.)).max_w(px(320.)).child(
-                    Input::new(&self.log.search)
-                        .id("log-search")
-                        .small()
-                        .prefix(icon(Glyph::Search))
-                        .cleanable(true)
-                        .aria_label(tr("Text or hash", "提交信息或哈希")),
-                ),
-            )
-            .child(scope)
-            .child(
-                tool(
-                    "filters",
-                    Glyph::ListFilter,
-                    tr("Author, date or path", "作者、日期或路径"),
-                )
-                .selected(self.log.filter_active())
-                .on_click(cx.listener(|this, _, w, cx| this.filter_form(w, cx))),
-            )
+            .justify_end()
+            .gap(px(2.))
             .when(self.log.filter_active() || self.log.scope.is_some(), |el| {
                 el.child(
-                    tool("clear-filters", Glyph::X, tr("Clear filters", "清除筛选"))
-                        .on_click(cx.listener(|this, _, w, cx| this.reset_filters(w, cx))),
+                    tool(
+                        "clear-filters",
+                        Glyph::FunnelX,
+                        tr("Clear filters", "清除筛选"),
+                    )
+                    .with_size(px(20.))
+                    .on_click(cx.listener(|this, _, w, cx| this.reset_filters(w, cx))),
                 )
             })
-            .child(sort)
             .when_some(
                 self.file_rewrite
                     .as_ref()
@@ -449,30 +433,84 @@ impl Workbench {
                     };
                     bar.child(
                         tool("undo-file-rewrite", Glyph::Undo2, title)
+                            .with_size(px(20.))
                             .on_click(cx.listener(|this, _, w, cx| this.undo_file_rewrite(w, cx))),
                     )
                 },
             )
-            .child(div().flex_1())
+            .child(
+                tool(
+                    "refresh-log",
+                    Glyph::RefreshCw,
+                    tr("Refresh log", "刷新提交记录"),
+                )
+                .with_size(px(20.))
+                .disabled(self.refreshing || self.busy.is_some())
+                .on_click(cx.listener(|this, _, w, cx| this.refresh(true, w, cx))),
+            )
+            .child(
+                tool(
+                    "cherry-pick",
+                    Glyph::Cherry,
+                    tr("Cherry-Pick…", "拣选提交…"),
+                )
+                .with_size(px(20.))
+                .disabled(!pick || self.busy.is_some())
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if let Some(oid) = this.log.selected_oid() {
+                        this.integration_confirm(IntegrationAction::CherryPick(oid), w, cx);
+                    }
+                })),
+            )
+            .child(view)
+            .child(
+                tool("go-to-revision", Glyph::Search, go_to)
+                    .with_size(px(20.))
+                    .on_click(cx.listener(move |_, _, w, cx| {
+                        let owner = cx.weak_entity();
+                        Form::new(go_to, tr("Go to", "跳转"))
+                            .field(tr("Hash, branch or tag", "哈希、分支或标签"), "")
+                            .open(w, cx, move |answers, w, cx| {
+                                let name = answers.fields[0].trim();
+                                if name.is_empty() {
+                                    return false;
+                                }
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.go_to_revision(name.to_owned(), w, cx);
+                                });
+                                true
+                            });
+                    })),
+            )
             .child(
                 tool(
                     "inspect",
                     Glyph::PanelRight,
                     tr("Commit details", "提交详情"),
                 )
-                .selected(
-                    self.inspector && (!self.sidebar || window.viewport_size().width >= px(995.)),
-                )
-                .on_click(cx.listener(|this, _, w, cx| {
-                    if w.viewport_size().width < px(995.) && this.sidebar {
-                        this.sidebar = false;
-                        this.inspector = true;
-                    } else {
-                        this.inspector = !this.inspector;
-                    }
-                    cx.notify();
-                })),
+                .with_size(px(20.))
+                .selected(details)
+                .on_click(cx.listener(|this, _, w, cx| this.toggle_details(w, cx))),
+            );
+        self.log_filters(cx)
+            .bg(p.paper)
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(px(3.))
+                    .child(sort)
+                    .child(div().w(px(1.)).h(px(18.)).bg(p.line))
+                    .child(
+                        tool(
+                            "new-log-tab",
+                            Glyph::SquarePlus,
+                            tr("Open new log tab", "新建日志标签页"),
+                        )
+                        .with_size(px(20.))
+                        .on_click(cx.listener(|this, _, w, cx| this.new_log_tab(w, cx))),
+                    ),
             )
+            .child(tools)
             .into_any_element()
     }
 
@@ -513,70 +551,82 @@ impl Workbench {
             self.log.selected == Some(index) || self.log.compare.as_ref() == Some(&row.oid);
         let marks = &cx.global::<Settings>().repositories[self.session.root()].bookmarks;
         let marked = marks.contains(&row.oid);
-        let author = row.author_name.clone();
-        let hash = short_oid(&row.oid).to_owned();
         let owner = cx.weak_entity();
         let oid = row.oid.clone();
-        let date = timestamp(row.committed_at);
-        let details = self.inspector && (!self.sidebar || width >= px(995.));
-        let row_width = f32::from(width)
-            - 48.
-            - if self.sidebar { 280. } else { 0. }
-            - if details { 295. } else { 0. };
+        let width = f32::from(width);
+        let lanes = (width * 0.15).min(158.);
+        let merge = row.parent_oids.len() > 1;
         let mut content = h_flex()
             .id(("commit", index))
             .h(px(26.))
             .w_full()
-            .gap_1()
-            .pr_2()
+            .text_size(px(13.))
+            .gap(px(6.))
+            .pr(px(12.))
             .cursor_pointer()
-            .rounded(px(4.))
             .overflow_hidden()
+            .when(merge && !selected, |el| el.text_color(p.muted))
             .when_else(
                 selected,
                 |el| el.bg(p.accent_light),
                 |el| el.hover(|el| el.bg(p.hover)),
             )
-            .child(graph(row, head, cx));
-        if let Some(badges) = self.log.badges.get(&row.oid) {
-            for badge in badges.iter().take(if row_width > 730. { 2 } else { 1 }) {
-                let color = if head { p.lanes[2] } else { p.accent };
-                content = content.child(
-                    label(badge.clone())
-                        .text_size(px(11.))
-                        .max_w(px(120.))
-                        .text_color(color)
-                        .px(px(5.))
-                        .bg(color.opacity(0.14))
-                        .rounded(px(4.)),
-                );
-            }
-        }
-        content
-            .when(marked, |el| {
-                el.child(icon(Glyph::Bookmark).text_color(p.warn))
-            })
+            .child(draw_graph(row, head, self.log.last_lane, lanes, cx))
             .child(
                 label(row.summary.clone())
                     .flex_1()
-                    .when(row.parent_oids.len() > 1 && !selected, |el| {
-                        el.text_color(p.muted)
-                    })
                     .id(("summary", index))
                     .test_support(),
             )
-            .when(!options.hide_author && row_width >= 395., |el| {
+            .when(marked, |el| {
+                el.child(icon(Glyph::Bookmark).text_color(p.warn))
+            });
+        if let Some(badges) = self.log.badges.get(&row.oid)
+            && let Some(first) = badges.first()
+        {
+            let refs = badges.join(", ");
+            let color = if head { p.lanes[2] } else { p.lanes[1] };
+            content = content.child(
+                h_flex()
+                    .id(("commit-refs", index))
+                    .flex_shrink_0()
+                    .gap(px(3.))
+                    .child(icon(Glyph::Tag).size(px(13.)).text_color(color))
+                    .when(width >= 400., |el| {
+                        el.child(
+                            key_label(first.clone(), cx)
+                                .text_ellipsis_start()
+                                .max_w(px((width * 0.15).min(150.))),
+                        )
+                    })
+                    .when(badges.len() > 1, |el| {
+                        el.child(key_label(format!("+{}", badges.len() - 1), cx))
+                    })
+                    .tooltip(move |w, cx| Tooltip::new(refs.clone()).build(w, cx)),
+            );
+        }
+        content
+            .when(!options.hide_author && width >= 330., |el| {
                 el.child(
-                    label(author)
-                        .w(px(if row_width >= 690. { 115. } else { 86. }))
-                        .text_size(px(12.)),
+                    label(row.author_name.clone())
+                        .flex_shrink_0()
+                        .w(px(if width >= 690. { 98. } else { 76. })),
                 )
             })
-            .when(!options.hide_date && row_width >= 510., |el| {
-                el.child(key_label(date, cx).w(px(117.)))
+            .when(!options.hide_date && width >= 490., |el| {
+                el.child(
+                    label(log_date(row.committed_at, cx))
+                        .flex_shrink_0()
+                        .w(px(123.)),
+                )
             })
-            .when(!options.hide_hash && row_width >= 700., |el| {
-                el.child(key_label(hash, cx).font_family("JetBrains Mono").w(px(65.)))
+            .when(!options.hide_hash && width >= 700., |el| {
+                el.child(
+                    key_label(short_oid(&row.oid).to_owned(), cx)
+                        .font_family("JetBrains Mono")
+                        .flex_shrink_0()
+                        .w(px(65.)),
+                )
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.log.focus.focus(w, cx);
@@ -634,7 +684,18 @@ impl Workbench {
         let count = self.log.rows().len();
         let index = match event.keystroke.key.as_str() {
             "up" => current.saturating_sub(1),
-            "down" => current + 1,
+            "down" => self.log.selected.map_or(0, |index| index + 1),
+            "escape" => {
+                self.log.selected = None;
+                self.log.compare = None;
+                self.log.details = None;
+                self.log.identity = None;
+                self.log.file = None;
+                self.log.signature = None;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             "home" => 0,
             "end" => count.saturating_sub(1),
             "pageup" => current.saturating_sub(15),
@@ -692,7 +753,9 @@ impl Workbench {
             .min_h_0()
             .font_family(Region::History.font(cx))
             .child(self.log_toolbar(window, cx));
-        if let Some(path) = &self.log.filters.path {
+        if let Some(path) = &self.log.filters.path
+            && (self.log.filters.follow || self.log.filters.lines.is_some())
+        {
             view = view.child(
                 key_label(
                     self.log
@@ -733,7 +796,7 @@ impl Workbench {
                         if range.end + 20 >= count && !this.log.loading {
                             this.load_log(true, window, cx);
                         }
-                        let width = window.viewport_size().width;
+                        let width = this.log.scroll.0.borrow().base_handle.bounds().size.width;
                         range
                             .filter_map(|i| {
                                 this.log
@@ -752,7 +815,6 @@ impl Workbench {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .p_1()
                     .track_focus(&self.log.focus)
                     .key_context("GitLog")
                     .on_key_down(cx.listener(Self::log_key))

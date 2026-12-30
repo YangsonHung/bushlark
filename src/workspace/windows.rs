@@ -113,7 +113,7 @@ impl Project {
 
 pub(super) fn initial_size(workbench: bool) -> Size<Pixels> {
     if workbench {
-        size(px(1160.), px(760.))
+        size(px(1520.), px(910.))
     } else {
         size(px(800.), px(650.))
     }

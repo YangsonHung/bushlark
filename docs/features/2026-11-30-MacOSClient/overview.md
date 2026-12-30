@@ -31,29 +31,37 @@ Bushlark 使用 Rust、GPUI 和 GPUI Kit 构建 Apple 芯片 Mac 上的 Git 工�
 
 ## 验收记录
 
-2026-12-29，Apple M4，macOS 26.6.2，`/usr/bin/git` 2.50.1，Rust 1.101.0，Node.js 24.22.3。验收使用合成工作树、关联工作树与本地裸远程。未使用真实用户仓库进行写入测试。
+### 0.3.0 安装包
 
-| 命令 | 本机结果 |
+2026-12-29，Apple M4，macOS 26.6.2，`/usr/bin/git` 2.50.1，Rust 1.101.0。验收使用合成工作树、关联工作树与本地裸远程。未使用真实用户仓库进行写入测试。
+
+| 检查项 | 本机结果 |
 | --- | --- |
 | `cargo fmt --all -- --check` | 工作区格式检查通过 |
 | `cargo clippy --locked --workspace --release --all-targets -- -D warnings` | 所有目标的静态检查通过，无警告 |
 | `cargo test --locked --workspace --release` | 1 项单元测试和 87 项集成测试通过，0 项失败或忽略 |
-| `node scripts/verify-native.mjs` | 23 项隐藏窗口场景通过，核对目录勾选、跨层选择、筛选后还原、窗口切换、主题偏好和实际 Git 内容 |
-| `node scripts/package-macos.mjs` | arm64 应用、许可文件、签名、启动首帧、DMG 和校验和均通过检查 |
+| 原生窗口回归 | 23 项隐藏窗口场景通过，核对目录勾选、跨层选择、筛选后还原、窗口切换、主题偏好和实际 Git 内容 |
+| macOS 打包 | arm64 应用、许可文件、签名、启动首帧、DMG 和校验和均通过检查 |
 
 构建后在 `target/macos/0.3.0/` 校验 `SHA256SUMS`，对本地 cask 运行 `ruby -c bushlark.rb`。通过 `hdiutil attach -nobrowse -readonly` 挂载 DMG，对镜像内的应用运行 `codesign --verify --deep --strict`，将二进制和资源目录与直接构建的应用逐项比对。镜像内 `Contents/MacOS/bushlark --check-startup` 完成隐藏首帧后退出，镜像已卸载。`otool -L` 的动态库清单包含 AppKit 和 Metal，未发现 WebKit。
 
 ### 工具窗口
 
-2026-12-30 在 Apple M4、macOS 26.6.2、`/usr/bin/git` 2.50.1、Rust 1.101.0 和 Node.js 24.22.3 上，使用临时工作树、本地裸远程和隔离的终端环境验收。
+2026-12-30 在 Apple M4、macOS 26.6.2、`/usr/bin/git` 2.50.1 和 Rust 1.101.0 上，使用临时工作树、本地裸远程和隔离的终端环境验收。
 
-`cargo test --locked --workspace --release` 通过 1 项单元测试和 87 项集成测试。`node scripts/verify-native.mjs` 覆盖 27 项原生窗口场景，包括文件树、分支折叠、日志筛选、工具窗口布局与会话保留。
+`cargo test --locked --workspace --release` 通过 1 项单元测试和 87 项集成测试。`cargo xtask verify-native` 通过 27 项原生窗口场景，包括文件树、分支折叠、日志筛选、工具窗口布局与会话保留。
 
 `cargo build --locked --release` 构建成功，`target/release/bushlark --check-startup` 正常退出。格式检查和所有目标的 Clippy 检查均通过。
 
 使用 GPUI Kit 驱动在 760 × 480 至 1730 × 990 的隐藏窗口内拖放图标、合并与拆分面板、调整分隔条并重置布局。用 `pwd` 核对起始目录，用 `$$` 核对隐藏和移动前后的进程。关闭一个运行中的会话需确认，确认后该进程退出，其他标签仍能使用。
 
 在获取完成提示仍可见时点击铃铛，右侧通知与底部 Git 控制台可同时显示操作结果。模拟索引锁冲突后，错误提示不遮挡保存按钮，解除锁后能再次保存原草稿。
+
+### Rust 开发工具
+
+2026-12-30 在上述环境中，将 `PATH` 限定为 Rust 工具链和 macOS 系统目录。运行 `cargo xtask verify-native`，27 项回归的通过记录及顺序与 0.4.0 一致。验证暂存区保存和后台提交时，临时仓库通过 Git 钩子调用同一份 Rust 可执行文件。
+
+运行 `cargo xtask package-macos` 时，将 `CARGO_TARGET_DIR` 指向含中文和空格的临时目录。只读挂载 DMG 后，签名、arm64 架构、启动检查、SHA-256 和本地 cask 校验均通过。与已安装的 0.4.0 比对，Info.plist、图标、404 项依赖的许可证清单及 MPL 源码归档逐字节一致。另在临时目录中放入无关文件、符号链接或标识符不同的应用，打包均拒绝覆盖。
 
 ### 历史与长列表
 

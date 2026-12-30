@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/bushlark-core"]
+members = ["crates/bushlark-core", "xtask"]
 resolver = "3"
 
 [workspace.package]

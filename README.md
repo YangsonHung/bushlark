@@ -114,13 +114,13 @@ The native client stores preferences, recent worktrees and changelists in `~/Lib
 
 ## Build an installer
 
-The repository's verification and packaging scripts use Node.js. See [`.nvmrc`](.nvmrc) for the version. No npm installation is required.
+On an Apple silicon Mac, run the [Rust packaging tool](xtask/src/package.rs) from the repository root.
 
 ```sh
-node scripts/package-macos.mjs
+cargo xtask package-macos
 ```
 
-Find the app in `target/macos/Bushlark.app` and the DMG, `SHA256SUMS` and local Homebrew cask in `target/macos/<version>/`. The script verifies the arm64 binary, ad hoc signature and disk image. It leaves running clients open. The bundle declares macOS 13.3 as the minimum version. See the [acceptance record](docs/features/2026-11-30-MacOSClient/overview.md) for the tested configuration.
+Find the app in `target/macos/Bushlark.app` and the DMG, `SHA256SUMS` and local Homebrew cask in `target/macos/<version>/`. The tool collects dependency licenses, checks the arm64 binary and ad hoc signature, launches the signed app in a hidden window, and verifies the disk image. The bundle requires macOS 13.3 or later. See the [acceptance record](docs/features/2026-11-30-MacOSClient/overview.md) for the tested configuration.
 
 ## Verification
 
@@ -128,7 +128,7 @@ Find the app in `target/macos/Bushlark.app` and the DMG, `SHA256SUMS` and local 
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --release --all-targets -- -D warnings
 cargo test --locked --workspace --release
-node scripts/verify-native.mjs
+cargo xtask verify-native
 ```
 
 The last command drives hidden native windows against isolated temporary Git repositories. Run it in a graphical macOS session. The distribution build leaves the test driver disabled.

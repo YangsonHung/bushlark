@@ -114,13 +114,13 @@ cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 
 ## 构建安装包
 
-运行应用只需要 Rust 构建链和系统 Git。仓库的检查和打包脚本还需要 Node.js，版本见 [`.nvmrc`](.nvmrc)，无需安装 npm 依赖。
+在 Apple 芯片 Mac 上，进入仓库根目录运行 [Rust 打包工具](xtask/src/package.rs)。
 
 ```sh
-node scripts/package-macos.mjs
+cargo xtask package-macos
 ```
 
-获取 `target/macos/Bushlark.app`，或在 `target/macos/<版本号>/` 使用 DMG、`SHA256SUMS` 和本地 Homebrew cask。脚本校验 arm64 可执行文件、应用临时签名和磁盘映像，不会退出正在使用的客户端。安装包声明最低系统为 macOS 13.3，已验证环境见[客户端验收](docs/features/2026-11-30-MacOSClient/overview.md)。
+打包后可直接使用 `target/macos/Bushlark.app`，也可在 `target/macos/<版本号>/` 取得 DMG、`SHA256SUMS` 和本地 Homebrew cask。打包工具收集依赖许可证，检查 arm64 可执行文件和临时签名，在隐藏窗口中验证应用启动，再校验磁盘映像。安装包要求 macOS 13.3 或更高版本，已验证环境见[客户端验收](docs/features/2026-11-30-MacOSClient/overview.md)。
 
 ## 验证
 
@@ -128,7 +128,7 @@ node scripts/package-macos.mjs
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --release --all-targets -- -D warnings
 cargo test --locked --workspace --release
-node scripts/verify-native.mjs
+cargo xtask verify-native
 ```
 
 最后一条命令在隔离的临时 Git 仓库和隐藏的原生窗口内验证交互，需要有图形会话的 macOS。发布包不启用测试驱动。

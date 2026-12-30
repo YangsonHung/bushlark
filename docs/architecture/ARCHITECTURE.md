@@ -15,9 +15,9 @@ Bushlark 是原生 macOS Git 客户端。根包 `bushlark` 负责窗口、交互
 | `similar`、`tempfile` | 将编辑器选区映射到已提交行，在原目录写入编辑结果，为历史拆分提供隔离索引 |
 | `icu_normalizer` | 比较本地和目标路径前执行 Unicode NFC 规范化，识别 macOS 同名路径 |
 | `/usr/bin/git` | 执行读写命令，保留 Git 对凭据、签名、钩子和操作恢复的支持 |
-| Node.js | 用标准库运行原生回归、打包和许可清单脚本 |
+| [xtask](../../xtask/Cargo.toml) | 独立的 Rust 工作区成员，负责原生窗口回归、应用打包和依赖许可证收集 |
 
-版本以 [Cargo.toml](../../Cargo.toml)、[核心清单](../../crates/bushlark-core/Cargo.toml) 和 [Cargo.lock](../../Cargo.lock) 为准。运行和构建应用无需前端开发服务、JavaScript 运行时或浏览器。Node.js 的版本记录在 [`.nvmrc`](../../.nvmrc)。
+版本以 [Cargo.toml](../../Cargo.toml)、[核心清单](../../crates/bushlark-core/Cargo.toml) 和 [Cargo.lock](../../Cargo.lock) 为准。应用和开发工具共用 Rust 工具链与锁文件。[Cargo 别名](../../.cargo/config.toml)通过 `--locked` 运行 [xtask](../../xtask/src/main.rs)。应用不依赖工具包。
 
 ## 原生界面模块
 
@@ -87,4 +87,6 @@ Git 状态是界面显示的依据。目录变更和窗口重新激活都会触�
 
 `cargo build --locked --release` 生成应用二进制。仅在调试验收时启用 `driver`，使用 GPUI Kit 进程内输入和 Metal 截图，分发包不启用该特性。
 
-`node scripts/package-macos.mjs` 组装 `target/macos/Bushlark.app`，生成 Info.plist，检查架构、临时签名和启动首帧，再生成 DMG、校验和与本地 cask。打包工具按锁定的 macOS 依赖图生成许可正文，校验适用 MPL 的源码归档。缺失的许可文件通过[版本映射](../../resources/licenses/rust-license-overrides.json)定位。详见[安装包说明](../../README.zh-CN.md#构建安装包)。
+`cargo xtask verify-native` 编译启用 `driver` 的调试版，在临时仓库执行[原生回归](../../xtask/src/native.rs)，用 Git 和磁盘内容核对界面操作。
+
+`cargo xtask package-macos` 使用[打包模块](../../xtask/src/package.rs)组装 `target/macos/Bushlark.app`，生成 Info.plist，检查架构、临时签名和启动首帧，再生成 DMG、校验和与本地 cask。[许可证模块](../../xtask/src/notices.rs)从应用包出发遍历 Apple 芯片 macOS 目标的运行时依赖，排除工具、构建依赖和过程宏，按锁文件校验适用 MPL 的注册表源码归档。缺失的许可文件通过[版本映射](../../resources/licenses/rust-license-overrides.json)定位。详见[安装包说明](../../README.zh-CN.md#构建安装包)。

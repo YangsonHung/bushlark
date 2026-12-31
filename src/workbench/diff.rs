@@ -12,7 +12,6 @@ use bushlark_core::{ChangeAction, ChangeSelection, CommitDiff, FileDiff};
 use gpui_kit::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    checkbox::Checkbox,
     diff::{
         Diff, DiffChangeIndicator, DiffEvent, DiffGutterMarker, DiffHoverHighlight,
         DiffHunkSeparator, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffSpanHighlight,
@@ -21,14 +20,15 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
-use super::selection::CommitSelection;
-use crate::settings::{Settings, language, prefs, save_settings};
+use super::selection::{CommitSelection, commit_checkbox};
+use crate::settings::{Settings, appearance_prefs, language, prefs, save_settings};
 use crate::shortcuts::{
-    CloseTab, NextChange, NextFile, PreviousChange, PreviousFile, SearchHistory,
+    CloseTab, NextChange, NextFile, PreviousChange, PreviousFile, SearchHistory, ToggleWrap,
 };
 use crate::ui::{
     copy_text, icon, key_label, label, menu_item, short_oid,
@@ -366,7 +366,7 @@ impl Comparison {
                 tr("Stage Hunk", "暂存区块"),
             )
         };
-        let mut controls = h_flex().gap_1();
+        let mut controls = h_flex().flex_wrap().min_w_0().gap_1();
         if !diff.staged_text.is_empty() && !diff.unstaged_text.is_empty() {
             for (side, text) in [
                 (false, tr("Unstaged", "未暂存")),
@@ -498,11 +498,10 @@ impl Comparison {
         );
         if !self.content.prepared.anchors.is_empty() && !self.checked.read(cx).uses_index(cx) {
             let included = doc.edits.iter().filter(|e| self.included(e, cx)).count();
-            if prefs(cx).chinese {
-                text.push_str(&format!("，已选 {included} 处"));
-            } else {
-                text.push_str(&format!(", {included} included"));
-            }
+            text.push_str(
+                &tr(", {included} included", "，已选 {included} 处")
+                    .replace("{included}", &included.to_string()),
+            );
         }
         label(text).mr_2().text_color(palette(cx).muted)
     }
@@ -548,36 +547,44 @@ impl Comparison {
                 tr("Include file in commit", "在提交中包含此文件")
             };
             right = right.child(
-                Checkbox::new("include-file")
-                    .tooltip(title)
-                    .accessibility_label(title)
-                    .checked(all)
-                    .indeterminate(partial)
-                    .on_click(cx.listener(move |this, value, _, cx| {
+                commit_checkbox(
+                    "include-file",
+                    title,
+                    all,
+                    partial,
+                    cx,
+                    cx.listener(move |this, value, _, cx| {
                         this.checked.update(cx, |checked, cx| {
                             checked.set(&id, *value);
                             cx.notify();
                         });
-                    })),
+                    }),
+                )
+                .tooltip(move |w, cx| Tooltip::new(title).build(w, cx)),
             );
         }
-        right = right.child(label(after.to_owned())).child(div().flex_1());
+        right = right
+            .child(label(after.to_owned()).flex_shrink_0())
+            .child(div().flex_1());
         if let Origin::Change { staged, diff } = &self.content.source {
             right = right.child(self.change_controls(*staged, diff, cx));
         }
         h_flex()
             .w_full()
-            .h(px(31.))
+            .min_h(px(31.))
+            .flex_wrap()
             .flex_shrink_0()
             .px_2()
-            .gap_2()
+            .py(px(3.))
+            .gap_x_2()
+            .gap_y_1()
             .border_b_1()
             .border_color(p.line)
             .text_size(px(12.))
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(98.))
                     .gap_1()
                     .child(icon(Glyph::Lock).size(px(12.)))
                     .child(label(before.to_owned()).flex_shrink_0())
@@ -588,7 +595,15 @@ impl Comparison {
                             .text_ellipsis_start(),
                     ),
             )
-            .child(right.min_w(relative(0.48)).flex_shrink_0())
+            .child(right.min_w(relative(0.48)).max_w_full().flex_shrink_0())
+    }
+
+    fn toggle_wrap(w: &mut Window, cx: &mut App) {
+        let value = !prefs(cx).wrap;
+        cx.global_mut::<Settings>()
+            .update_preferences(|p| p.wrap = value);
+        save_settings(w, cx);
+        cx.refresh_windows();
     }
 
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -596,9 +611,17 @@ impl Comparison {
             input.focus_handle(cx).focus(window, cx);
             return;
         }
-        let tr = language(cx);
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(tr("Find in diff", "在差异中查找")));
+        let input = cx.new(|cx| {
+            let mut locale = appearance_prefs(cx).locale;
+            cx.observe_global_in::<Settings>(window, move |field: &mut InputState, window, cx| {
+                if locale != appearance_prefs(cx).locale {
+                    locale = appearance_prefs(cx).locale;
+                    field.set_placeholder(language(cx)("Find in diff", "在差异中查找"), window, cx);
+                }
+            })
+            .detach();
+            InputState::new(window, cx).placeholder(language(cx)("Find in diff", "在差异中查找"))
+        });
         cx.subscribe(&input, |this, field, event: &InputEvent, cx| {
             match event {
                 InputEvent::Change => {
@@ -828,8 +851,8 @@ impl Comparison {
             .change_indicator(DiffChangeIndicator::Signs)
             .hover_highlight(DiffHoverHighlight::LineNumber)
             .span_highlights(self.matches.iter().cloned().map(|item| {
-                item.with_background(p.warn.opacity(0.24))
-                    .with_foreground(p.ink)
+                item.with_background(p.search_background())
+                    .with_foreground(p.editor.ink)
             }))
             .gutter_markers(markers)
             .render_gutter_marker(move |marker, _, _| {
@@ -906,7 +929,11 @@ impl Render for Comparison {
                     tool(
                         "prev-change",
                         Glyph::ArrowUp,
-                        tr("Previous change  ⇧F7", "上一处更改  ⇧F7"),
+                        crate::shortcuts::hint(
+                            tr("Previous Change", "上一处更改"),
+                            &PreviousChange,
+                            cx,
+                        ),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
                 )
@@ -914,7 +941,7 @@ impl Render for Comparison {
                     tool(
                         "next-change",
                         Glyph::ArrowDown,
-                        tr("Next change  F7", "下一处更改  F7"),
+                        crate::shortcuts::hint(tr("Next Change", "下一处更改"), &NextChange, cx),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                 );
@@ -1005,13 +1032,7 @@ impl Render for Comparison {
                 .child(
                     tool("wrap-diff", Glyph::TextWrap, tr("Wrap lines", "自动换行"))
                         .selected(prefs(cx).wrap)
-                        .on_click(|_, w, cx| {
-                            let value = !prefs(cx).wrap;
-                            cx.global_mut::<Settings>()
-                                .update_preferences(|p| p.wrap = value);
-                            save_settings(w, cx);
-                            cx.refresh_windows();
-                        }),
+                        .on_click(|_, w, cx| Self::toggle_wrap(w, cx)),
                 )
                 .child(
                     h_flex()
@@ -1065,6 +1086,7 @@ impl Render for Comparison {
             .bg(p.surface)
             .text_color(p.ink)
             .key_context("Comparison")
+            .on_action(|_: &ToggleWrap, w, cx| Self::toggle_wrap(w, cx))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.step(false, cx)))

@@ -16,6 +16,7 @@ const PAGE_SIZE: usize = 200;
 #[serde(default)]
 pub struct HistoryFilters {
     pub author: Option<String>,
+    pub current_author: bool,
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub path: Option<String>,
@@ -263,10 +264,15 @@ impl HistorySession {
         let start = Instant::now();
         let defaults = HistoryFilters::default();
         let filters = filters.unwrap_or(&defaults);
-        let author = filters
-            .author
+        let current = if filters.current_author {
+            Some(crate::identity::author_pattern(git, root, filters.regex)?)
+        } else {
+            None
+        };
+        let author = current
             .as_deref()
-            .filter(|author| !author.is_empty());
+            .or(filters.author.as_deref())
+            .filter(|s| !s.is_empty());
         let path = filters.path.as_deref().filter(|path| !path.is_empty());
         let filtered = author.is_some()
             || path.is_some()

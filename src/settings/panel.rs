@@ -1,92 +1,102 @@
 mod colors;
+mod keymap;
+mod pages;
 
-use std::rc::Rc;
+use std::collections::HashSet;
 
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, WindowExt,
-    button::{Button, ButtonVariants},
-    checkbox::Checkbox,
-    dialog::DialogFooter,
+    Disableable, Sizable, TitleBar, WindowExt,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
+    input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
+    notification::Notification,
     v_flex,
 };
-use gpui_kit::{assets::IconName as Glyph, *};
+use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
-use super::{Preferences, Preview, Settings, appearance_prefs, language, save_settings};
+use super::{Preferences, Preview, Settings, appearance_prefs, language, prefs};
 use crate::shortcuts;
 use crate::ui::{
     icon, label,
-    theme::{FONTS, apply_appearance, palette},
+    theme::{Palette, Region, apply_appearance, palette},
 };
+pub(crate) use pages::Page;
 
-pub fn show(window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
-        return;
-    }
-    if let Some(preview) = &cx.global::<Settings>().preview {
-        let handle = preview.window;
-        if handle != window.window_handle() && !crate::driver_mode() {
-            let _ = handle.update(cx, |_, win, _| win.activate_window());
-        }
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = bushlark, no_json)]
+struct RevealPage(Page);
+
+pub(crate) fn show(project: Option<String>, page: Option<Page>, origin: &mut Window, cx: &mut App) {
+    if origin.has_active_dialog(cx) {
         return;
     }
     let settings = cx.global_mut::<Settings>();
+    if settings.preview.is_some() {
+        if let Some(handle) = settings.preview_window() {
+            let _ = handle.update(cx, |_, window, cx| {
+                if !crate::driver_mode() {
+                    window.activate_window();
+                }
+                if let Some(page) = page {
+                    window.dispatch_action(Box::new(RevealPage(page)), cx);
+                }
+            });
+        }
+        return;
+    }
+    // Reserve the single preview until GPUI has created the settings window.
     settings.preview = Some(Preview {
-        window: window.window_handle(),
+        window: None,
         draft: settings.preferences.clone(),
     });
-    let panel = cx.new(|cx| {
-        cx.on_release(|_, cx| {
-            cx.global_mut::<Settings>().preview = None;
-            apply_appearance(cx);
-        })
-        .detach();
-        let colors = cx.new(|cx| colors::Colors::new(window, cx));
-        SettingsPanel { page: 0, colors }
+    let display = origin.display(cx).map(|display| display.id());
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display,
+            size(px(926.), px(700.)),
+            cx,
+        ))),
+        display_id: display,
+        window_min_size: Some(size(px(720.), px(440.))),
+        is_minimizable: false,
+        show: !crate::driver_mode(),
+        focus: !crate::driver_mode(),
+        ..TitleBar::window_options()
+    };
+    let parent = origin.window_handle();
+    let create = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| SettingsPanel::new(project, page, window, cx))
     });
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let tr = language(cx);
-        let valid = panel.read(cx).colors.read(cx).valid(cx);
-        dialog
-            .title(tr("Settings", "设置"))
-            .w(px(712.))
-            .centered()
-            .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
-            .overlay_closable(false)
-            .child(panel.clone())
-            .on_ok(move |_, window, cx| {
-                if !valid {
-                    return false;
-                }
-                apply_settings(window, cx);
-                true
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("cancel-settings")
-                            .label(tr("Cancel", "取消"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("save-settings")
-                            .disabled(!valid)
-                            .primary()
-                            .label(tr("Apply", "应用"))
-                            .on_click(|_, window, cx| {
-                                apply_settings(window, cx);
-                                window.close_dialog(cx);
-                            }),
-                    ),
-            )
-    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = create.await {
+            cx.update(|cx| {
+                cx.global_mut::<Settings>().preview = None;
+                let _ = parent.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::error(error.to_string()), cx);
+                });
+            });
+        }
+    })
+    .detach();
 }
 
-fn apply_settings(window: &mut Window, cx: &mut App) {
-    cx.global_mut::<Settings>().preferences = draft(cx).clone();
-    save_settings(window, cx);
-    shortcuts::menus(cx);
+fn apply_settings(window: &mut Window, cx: &mut App) -> bool {
+    if appearance_prefs(cx) == prefs(cx) {
+        return true;
+    }
+    let next = appearance_prefs(cx).clone();
+    let settings = cx.global_mut::<Settings>();
+    let previous = std::mem::replace(&mut settings.preferences, next);
+    if let Err(error) = settings.save() {
+        settings.preferences = previous;
+        window.push_notification(Notification::error(error.to_string()), cx);
+        return false;
+    }
+    if previous.keymap != settings.preferences.keymap {
+        shortcuts::apply_preset(cx);
+    }
+    cx.refresh_windows();
+    true
 }
 
 fn draft(cx: &mut App) -> &mut Preferences {
@@ -99,230 +109,489 @@ fn draft(cx: &mut App) -> &mut Preferences {
 }
 
 struct SettingsPanel {
-    page: usize,
+    project: Option<String>,
+    page: Page,
+    expanded: HashSet<Page>,
+    back: Vec<Page>,
+    forward: Vec<Page>,
     colors: Entity<colors::Colors>,
+    search: Entity<InputState>,
+    shortcut_filter: Entity<InputState>,
+    expanded_menus: HashSet<usize>,
 }
 
-fn row(title: &'static str, element: impl IntoElement) -> Div {
-    h_flex()
-        .h(px(36.))
-        .w_full()
-        .gap_3()
-        .justify_between()
-        .child(label(title))
-        .child(element)
-}
-
-fn dropdown(
-    id: impl Into<ElementId>,
-    options: Vec<(String, String)>,
-    current: &str,
-    change: impl Fn(&mut Preferences, String) + 'static,
-) -> AnyElement {
-    let text = options
-        .iter()
-        .find(|(key, _)| key == current)
-        .unwrap_or(&options[0])
-        .1
-        .clone();
-    let change = Rc::new(change);
-    Button::new(id)
-        .small()
-        .w(px(192.))
-        .label(text)
-        .icon(icon(Glyph::ChevronDown))
-        .dropdown_menu(move |mut menu, _, _| {
-            for (key, name) in &options {
-                let change = change.clone();
-                let key = key.clone();
-                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                    change(draft(cx), key.clone());
-                    apply_appearance(cx);
-                }));
+impl SettingsPanel {
+    fn new(
+        project: Option<String>,
+        initial: Option<Page>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg(target_os = "macos")]
+        crate::ui::macos::install_material(window, cx);
+        let preview = cx
+            .global_mut::<Settings>()
+            .preview
+            .as_mut()
+            .expect("opening settings");
+        preview.window = Some(window.window_handle());
+        let page = initial
+            .or(preview.draft.start_page)
+            .unwrap_or(Page::General);
+        cx.on_release(|_, cx| {
+            cx.global_mut::<Settings>().preview = None;
+            apply_appearance(cx);
+            shortcuts::menus(cx);
+        })
+        .detach();
+        let colors = cx.new(|cx| colors::Colors::new(window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = input.read(cx).value().trim().to_lowercase();
+                if let Some(page) =
+                    Page::all().find(|p| p.title(language(cx)).to_lowercase() == query)
+                {
+                    this.page = page;
+                }
+                if query.is_empty() {
+                    this.expanded.extend(this.page.parent());
+                }
+                cx.notify();
             }
-            menu.max_h(px(320.)).scrollable(true)
         })
-        .into_any_element()
-}
+        .detach();
+        let shortcut_filter = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&shortcut_filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        search.focus_handle(cx).focus(window, cx);
+        Self {
+            project,
+            page,
+            expanded: page.parent().into_iter().collect(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            colors,
+            search,
+            shortcut_filter,
+            expanded_menus: HashSet::new(),
+        }
+    }
 
-fn toggle(
-    id: &'static str,
-    text: &'static str,
-    checked: bool,
-    change: fn(&mut Preferences, bool),
-) -> Checkbox {
-    Checkbox::new(id)
-        .label(text)
-        .checked(checked)
-        .on_change(move |value, _, cx| {
-            change(draft(cx), *value);
-            cx.refresh_windows();
-        })
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.back.push(self.page);
+            self.forward.clear();
+        }
+        self.reveal(page, window, cx);
+    }
+
+    fn reveal(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = page;
+        self.expanded.extend(page.parent());
+        if !self.search.read(cx).value().is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, to) = if forward {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        };
+        if let Some(page) = from.pop() {
+            to.push(self.page);
+            self.reveal(page, window, cx);
+        }
+    }
+
+    fn toggle_group(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.expanded.remove(&page) {
+            if self.page.parent() == Some(page) {
+                self.page = page;
+            }
+        } else {
+            self.expanded.insert(page);
+        }
+        cx.notify();
+    }
+
+    fn sidebar(&self, pages: &[Page], query: &str, style: Palette, cx: &Context<Self>) -> Div {
+        let tr = language(cx);
+        let valid = self.colors.read(cx).valid(cx);
+        let active = self.page;
+        let mut search = h_flex()
+            .mx(px(8.))
+            .mt(px(10.))
+            .mb(px(9.))
+            .h(px(28.))
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .when(style.glass, |field| field.bg(style.paper))
+            .border_1()
+            .border_color(style.input_border)
+            .child(
+                Input::new(&self.search)
+                    .appearance(false)
+                    .small()
+                    .prefix(icon(Glyph::Search).size(px(15.)).text_color(style.ink))
+                    .cleanable(true)
+                    .aria_label(tr("Search settings", "搜索设置"))
+                    .disabled(!valid),
+            );
+        if let Some(current) = pages.iter().position(|p| *p == active) {
+            let previous = pages[(current + pages.len() - 1) % pages.len()];
+            let next = pages[(current + 1) % pages.len()];
+            search = search
+                .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                    this.page = previous;
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                    this.page = next;
+                    cx.stop_propagation();
+                    cx.notify();
+                }));
+        }
+        if !query.is_empty() {
+            let found = !pages.is_empty();
+            search = search.on_action(cx.listener(move |this, _: &Enter, window, cx| {
+                cx.stop_propagation();
+                if found {
+                    this.reveal(this.page, window, cx);
+                }
+            }));
+        }
+        let tree = v_flex()
+            .id("settings-tree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .children(pages.iter().map(|&page| {
+                let selected = active == page;
+                let group = !page.children().is_empty() && query.is_empty();
+                let expanded = self.expanded.contains(&page);
+                let title = page.title(tr);
+                let nested = page.parent().is_some() && query.is_empty();
+                h_flex()
+                    .w_full()
+                    .h(px(25.))
+                    .flex_shrink_0()
+                    .when_else(
+                        selected,
+                        |el| el.bg(style.accent_light),
+                        |el| el.hover(|el| el.bg(style.hover)),
+                    )
+                    .when_else(
+                        group,
+                        |el| {
+                            let arrow = if expanded {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::ChevronRight
+                            };
+                            el.child(
+                                Button::new(("settings-expand", page as usize))
+                                    .custom(ButtonCustomVariant::new(cx))
+                                    .with_size(px(20.))
+                                    .pl(px(8.))
+                                    .w(px(34.))
+                                    .h(px(25.))
+                                    .rounded(px(0.))
+                                    .disabled(!valid)
+                                    .accessibility_label(title)
+                                    .icon(icon(arrow).size(px(14.)).text_color(style.ink))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_group(page, cx)
+                                    })),
+                            )
+                        },
+                        |el| el.pl(px(if nested { 52. } else { 34. })),
+                    )
+                    .child(
+                        Button::new(("settings-page", page as usize))
+                            .custom(ButtonCustomVariant::new(cx))
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(25.))
+                            .px_0()
+                            .rounded(px(0.))
+                            .aria_selected(selected)
+                            .accessibility_label(title)
+                            .disabled(!valid && !selected)
+                            .child(
+                                label(title)
+                                    .w_full()
+                                    .text_size(px(13.))
+                                    .when(!nested, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                    .text_color(style.ink),
+                            )
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                if group && event.click_count() == 2 {
+                                    this.toggle_group(page, cx);
+                                } else {
+                                    this.navigate(page, window, cx);
+                                }
+                            })),
+                    )
+            }));
+        v_flex()
+            .h_full()
+            .w(px(236.))
+            .when(style.glass, |el| el.bg(style.sidebar()))
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(style.line)
+            .child(search)
+            .child(tree)
+    }
+
+    fn heading(&self, title: &'static str, style: Palette, cx: &Context<Self>) -> Div {
+        let tr = language(cx);
+        let valid = self.colors.read(cx).valid(cx);
+        let pinned = appearance_prefs(cx).start_page == Some(self.page);
+        let pin_label = if pinned {
+            tr("Unpin start page", "取消固定起始页")
+        } else {
+            tr("Set as start page", "设为起始页")
+        };
+        let action = |id: &'static str, glyph: Glyph, title: &'static str| {
+            Button::new(id)
+                .ghost()
+                .size(px(22.))
+                .p_0()
+                .rounded(px(4.))
+                .accessibility_label(title)
+                .tooltip(title)
+                .child(icon(glyph).size(px(15.)))
+        };
+        h_flex()
+            .h(px(34.))
+            .flex_shrink_0()
+            .gap(px(4.))
+            .child(label(title).font_weight(FontWeight::SEMIBOLD).flex_1())
+            .child(
+                action("settings-back", Glyph::MoveLeft, tr("Back", "后退"))
+                    .disabled(!valid || self.back.is_empty())
+                    .on_click(cx.listener(|this, _, w, cx| this.history(false, w, cx))),
+            )
+            .child(
+                action("settings-forward", Glyph::MoveRight, tr("Forward", "前进"))
+                    .disabled(!valid || self.forward.is_empty())
+                    .on_click(cx.listener(|this, _, w, cx| this.history(true, w, cx))),
+            )
+            .child(
+                action("settings-pin", Glyph::Pin, pin_label)
+                    .disabled(!valid || self.page == Page::Help)
+                    .toggled(pinned)
+                    .bg(if pinned {
+                        style.accent_light
+                    } else {
+                        style.ink.opacity(0.19)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        draft(cx).start_page = (!pinned).then_some(this.page);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn footer(&self, style: Palette, cx: &Context<Self>) -> Div {
+        let tr = language(cx);
+        let valid = self.colors.read(cx).valid(cx);
+        let changed = appearance_prefs(cx) != prefs(cx);
+        let button = |id: &'static str, title: &'static str| {
+            Button::new(id)
+                .min_w(px(72.))
+                .h(px(28.))
+                .px(px(12.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(style.ink.opacity(0.23))
+                .accessibility_label(title)
+                .child(
+                    label(title)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::NORMAL),
+                )
+        };
+        let secondary = if style.light {
+            style.chrome
+        } else {
+            style.hover
+        };
+        let help = tr("Help", "帮助");
+        h_flex()
+            .h(px(51.))
+            .flex_shrink_0()
+            .px(px(15.))
+            .gap(px(12.))
+            .border_t_1()
+            .border_color(style.line)
+            .child(
+                Button::new("settings-help")
+                    .ghost()
+                    .p_0()
+                    .size(px(23.))
+                    .rounded_full()
+                    .bg(secondary)
+                    .accessibility_label(help)
+                    .tooltip(help)
+                    .child(
+                        icon(Glyph::CircleQuestionMark)
+                            .size(px(23.))
+                            .text_color(style.ink),
+                    )
+                    .disabled(!valid)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.navigate(Page::Help, window, cx)),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                button("cancel-settings", tr("Cancel", "取消"))
+                    .ghost()
+                    .bg(secondary)
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+            .child(
+                button("apply-settings", tr("Apply", "应用"))
+                    .ghost()
+                    .bg(style.surface)
+                    .disabled(!valid || !changed)
+                    .on_click(|_, window, cx| {
+                        apply_settings(window, cx);
+                    }),
+            )
+            .child(
+                button("save-settings", tr("OK", "确定"))
+                    .primary()
+                    .disabled(!valid)
+                    .on_click(|_, window, cx| {
+                        if apply_settings(window, cx) {
+                            window.remove_window();
+                        }
+                    }),
+            )
+    }
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tr = language(cx);
-        let p = palette(cx);
-        let s = appearance_prefs(cx);
-        let side = v_flex()
-            .w(px(150.))
-            .h_full()
-            .border_r_1()
-            .border_color(p.line)
-            .pr_3()
-            .gap_1()
-            .children(
-                [
-                    (Glyph::Palette, tr("Appearance", "外观")),
-                    (Glyph::TextCursorInput, tr("Fonts", "字体")),
-                    (Glyph::Columns2, tr("Diff", "差异")),
-                    (Glyph::GitBranch, tr("Git", "版本控制")),
-                    (Glyph::Languages, tr("Language", "语言")),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, (glyph, title))| {
-                    Button::new(("settings-page", index))
-                        .ghost()
-                        .selected(self.page == index)
-                        .disabled(!self.colors.read(cx).valid(cx) && index != 0)
-                        .child(h_flex().w_full().gap_2().child(icon(glyph)).child(title))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page = index;
-                            cx.notify()
-                        }))
-                }),
-            );
+        let style = palette(cx);
+        let mut title = tr("Settings", "设置").to_owned();
+        if let Some(project) = &self.project {
+            title.push_str(" – ");
+            title.push_str(project);
+        }
+        if window.window_title() != title {
+            window.set_window_title(&title);
+        }
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let pages = self.visible_pages(&query, cx);
+        let empty = pages.is_empty();
+        if !query.is_empty() && !pages.contains(&self.page) && !empty {
+            self.page = pages[0];
+        }
         let content = v_flex()
+            .bg(style.surface)
             .flex_1()
-            .gap_3()
             .min_w_0()
             .h_full()
-            .pl_4()
-            .pr_1()
-            .pt_1();
-        let content = match self.page {
-            0 => content.child(self.colors.clone()),
-            1 => content.children(
-                [
-                    tr("Interface", "界面"),
-                    tr("Launcher", "启动页"),
-                    tr("Sidebar", "侧栏"),
-                    tr("Log", "提交记录"),
-                    tr("Details", "提交详情"),
-                    tr("Diff", "差异"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    row(
-                        name,
-                        dropdown(
-                            ("font", i),
-                            FONTS
-                                .iter()
-                                .map(|family| {
-                                    let title = match *family {
-                                        "" => tr("Default", "默认字体"),
-                                        ".SystemUIFont" => tr("System", "系统字体"),
-                                        f => f,
-                                    };
-                                    (family.to_string(), title.to_owned())
-                                })
-                                .collect(),
-                            &s.fonts[i],
-                            move |p, value| p.fonts[i] = value,
-                        ),
-                    )
-                }),
-            ),
-            2 => content
-                .child(toggle(
-                    "detach",
-                    tr("Open in a separate window", "在独立窗口打开"),
-                    s.detached,
-                    |p, v| p.detached = v,
-                ))
-                .child(toggle(
-                    "unified",
-                    tr("Unified view", "单列视图"),
-                    s.unified,
-                    |p, v| p.unified = v,
-                ))
-                .child(toggle(
-                    "wrap",
-                    tr("Wrap long lines", "自动换行"),
-                    s.wrap,
-                    |p, v| p.wrap = v,
-                ))
-                .child(toggle(
-                    "numbers",
-                    tr("Show line numbers", "显示行号"),
-                    !s.hide_numbers,
-                    |p, v| p.hide_numbers = !v,
-                ))
-                .child(toggle(
-                    "expand",
-                    tr("Expand unchanged lines", "展开未更改行"),
-                    s.expand_context,
-                    |p, v| p.expand_context = v,
-                )),
-            3 => content
-                .child(toggle(
-                    "staging",
-                    tr("Use the staging area", "使用暂存区提交"),
-                    s.staging,
-                    |p, v| p.staging = v,
-                ))
-                .child(toggle(
-                    "bottom",
-                    tr("Show log at the bottom", "在底部显示提交记录"),
-                    s.bottom_log,
-                    |p, v| p.bottom_log = v,
-                ))
-                .child(toggle(
-                    "flat",
-                    tr("Flatten file tree", "平铺显示文件"),
-                    s.flat_files,
-                    |p, v| p.flat_files = v,
-                ))
-                .child(toggle(
-                    "author",
-                    tr("Show author", "显示作者"),
-                    !s.hide_author,
-                    |p, v| p.hide_author = !v,
-                ))
-                .child(toggle(
-                    "date",
-                    tr("Show date", "显示日期"),
-                    !s.hide_date,
-                    |p, v| p.hide_date = !v,
-                ))
-                .child(toggle(
-                    "hash",
-                    tr("Show hash", "显示提交哈希"),
-                    !s.hide_hash,
-                    |p, v| p.hide_hash = !v,
-                )),
-            _ => content.child(row(
-                tr("Language", "语言"),
-                dropdown(
-                    "locale",
-                    vec![
-                        ("en".into(), "English".into()),
-                        ("zh".into(), "简体中文".into()),
-                    ],
-                    if s.chinese { "zh" } else { "en" },
-                    |p, value| p.chinese = value == "zh",
-                ),
-            )),
-        };
-        h_flex()
-            .h(px(336.))
+            .pl(px(16.))
+            .pr(px(9.))
+            .when_else(
+                empty,
+                |el| {
+                    el.pt_5()
+                        .child(tr("No matching settings", "未找到匹配的设置"))
+                },
+                |el| {
+                    el.child(self.heading(self.page.title(tr), style, cx))
+                        .child(
+                            v_flex()
+                                .id(("settings-content", self.page as usize))
+                                .mt(px(10.))
+                                .pr(px(7.))
+                                .flex_1()
+                                .min_h_0()
+                                .when(self.page != Page::Keymap, |el| el.overflow_y_scroll())
+                                .child(self.content(&query, style, cx)),
+                        )
+                },
+            );
+        v_flex()
+            .size_full()
+            .bg(if style.glass {
+                style.window_background()
+            } else {
+                style.surface.into()
+            })
+            .text_color(style.ink)
+            .font_family(Region::Interface.font(cx))
             .text_size(px(13.))
-            .items_start()
-            .child(side)
-            .child(content)
+            .key_context("Settings")
+            .on_action(cx.listener(|this, target: &RevealPage, window, cx| {
+                if this.colors.read(cx).valid(cx) {
+                    this.navigate(target.0, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &shortcuts::ShowKeymap, window, cx| {
+                if this.colors.read(cx).valid(cx) {
+                    this.navigate(Page::Keymap, window, cx);
+                }
+            }))
+            .on_action(|_: &shortcuts::CloseTab, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &Enter, window, cx| {
+                if this.colors.read(cx).valid(cx) && apply_settings(window, cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(|_: &Escape, window, _| window.remove_window())
+            .on_action(|_: &gpui_kit::base::actions::Cancel, window, _| window.remove_window())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                match key.key.as_str() {
+                    "escape" => window.remove_window(),
+                    "f" if key.modifiers.platform => this.search.focus_handle(cx).focus(window, cx),
+                    "enter" if this.colors.read(cx).valid(cx) && apply_settings(window, cx) => {
+                        window.remove_window()
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                TitleBar::new()
+                    .h(px(29.))
+                    .pl(px(84.))
+                    .pt(px(3.))
+                    .border_b_0()
+                    .bg(transparent_black())
+                    .child(
+                        label(title)
+                            .text_size(px(13.))
+                            .text_color(style.muted)
+                            .font_weight(FontWeight::BOLD),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(&pages, &query, style, cx))
+                    .child(content),
+            )
+            .child(self.footer(style, cx))
     }
 }

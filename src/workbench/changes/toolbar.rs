@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bushlark_core::{ChangeAction, ChangedFile};
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, WindowExt, h_flex,
+    Disableable, Sizable, WindowExt, h_flex,
     menu::{DropdownMenu, PopupMenu},
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
@@ -164,7 +164,16 @@ impl Workbench {
                 .danger(),
             );
         }
-        menu
+        if row.depth == 0 && group.layer == Layer::Checked {
+            return menu;
+        }
+        let files = self
+            .change_tree
+            .targets(tree, Some(index), Scope::Commit)
+            .into_iter()
+            .map(|i| self.data.status.files[i].clone())
+            .collect();
+        self.move_menu(menu, files, owner, cx)
     }
 
     fn view_options(&self, mut menu: PopupMenu, owner: &WeakEntity<Self>, cx: &App) -> PopupMenu {
@@ -212,6 +221,12 @@ impl Workbench {
                 .disabled(self.data.operation.is_some()),
             )
             .item(
+                menu_item(owner, tr("Preview Diff", "预览差异"), |this, w, cx| {
+                    this.toggle_preview(w, cx)
+                })
+                .checked(p.preview_diff),
+            )
+            .item(
                 menu_item(
                     owner,
                     tr("Filter Files…", "筛选文件…"),
@@ -229,7 +244,7 @@ impl Workbench {
             menu = menu.item(menu_item(
                 owner,
                 tr("New Changelist…", "新建更改列表…"),
-                |this, w, cx| this.list_form(None, None, w, cx),
+                |this, w, cx| this.list_form(None, vec![], w, cx),
             ));
             let busy = self.busy.is_some() || self.data.status.files.iter().any(|f| f.unmerged);
             for (title, action, has_files) in [
@@ -425,11 +440,18 @@ impl Workbench {
                     "show-change-diff",
                     Glyph::ArrowLeftRight,
                     if show_file {
-                        tr("Show Diff  ⌘D", "显示差异  ⌘D")
+                        tr("Show Diff", "显示差异")
                     } else {
                         tr("Show All Changes", "显示所有变更")
                     },
                 )
+                .when(show_file, |button| {
+                    button.tooltip(crate::shortcuts::hint(
+                        tr("Show Diff", "显示差异"),
+                        &crate::shortcuts::OpenDiff,
+                        cx,
+                    ))
+                })
                 .disabled(files.is_empty())
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if show_file {
@@ -499,21 +521,6 @@ impl Workbench {
                     tr("Collapse All", "全部折叠"),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.expand_changes(false, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                action(
-                    "preview-diff",
-                    Glyph::PanelRight,
-                    tr("Preview Diff", "预览差异"),
-                )
-                .selected(prefs(cx).preview_diff)
-                .on_click(cx.listener(|this, _, w, cx| this.toggle_preview(w, cx))),
-            )
-            .child(
-                action("find-file", Glyph::Search, tr("Filter Files", "筛选文件"))
-                    .selected(self.show_filter)
-                    .on_click(cx.listener(|this, _, w, cx| this.toggle_filter(w, cx))),
             )
             .into_any_element()
     }

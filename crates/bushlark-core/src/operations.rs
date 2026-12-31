@@ -19,6 +19,8 @@ pub use metadata::{
     PushCommit, RemoteInfo, RepositoryInfo, StashEntry, UpstreamInfo, WorktreeInfo,
 };
 
+pub const PROJECT_EXCLUDES: &[u8] = b"/.gitignore\n/workspace.json\n/workspace-*.tmp\n";
+
 pub fn protected_branch(name: &str) -> bool {
     name.eq_ignore_ascii_case("main") || name.eq_ignore_ascii_case("master")
 }
@@ -77,6 +79,11 @@ impl std::fmt::Debug for PushPreview {
 
 #[derive(Clone, Debug)]
 pub enum RepositoryOperation {
+    AddSubmodule {
+        url: String,
+        path: String,
+    },
+    SyncSubmodule(crate::SubmoduleInfo),
     CreateBranch {
         name: String,
         start: Option<String>,
@@ -168,6 +175,10 @@ pub enum RepositoryOperation {
     RemoveWorktree {
         expected: WorktreeInfo,
     },
+    RemoveWorktreeWithSettings {
+        expected: WorktreeInfo,
+        workspace: Vec<u8>,
+    },
     LockWorktree {
         path: String,
     },
@@ -212,6 +223,24 @@ impl WorktreeSession {
     fn execute_operation(&self, operation: &RepositoryOperation) -> Result<(), CommandError> {
         use RepositoryOperation::*;
         match operation {
+            AddSubmodule { url, path } => {
+                check_url(url)?;
+                // Git records the URL verbatim in the staged .gitmodules file.
+                if let Some(("http" | "https", rest)) = url.split_once("://")
+                    && rest
+                        .split(['/', '?', '#'])
+                        .next()
+                        .is_some_and(|host| host.contains('@'))
+                {
+                    return Err(CommandError::new(
+                        "invalid_request",
+                        "子模块地址会写入 .gitmodules，请移除网址中的凭据并使用 Git 凭据助手。",
+                    ));
+                }
+                self.check_new_module(path)?;
+                self.operation_output(&["submodule", "add", "--", url, path])?;
+            }
+            SyncSubmodule(module) => self.sync_submodule(module)?,
             CreateBranch {
                 name,
                 start,
@@ -505,7 +534,7 @@ impl WorktreeSession {
                     self.operation_output(&["worktree", "add", "--detach", "--", path, &commit])?;
                 }
             }
-            RemoveWorktree { expected } => {
+            RemoveWorktree { expected } | RemoveWorktreeWithSettings { expected, .. } => {
                 let path = &expected.path;
                 if self.check_linked_worktree(path)? != *expected
                     || expected.locked
@@ -546,7 +575,14 @@ impl WorktreeSession {
                     "--ignored=matching",
                     "--ignore-submodules=none",
                 ])?;
-                if !status.is_empty() {
+                let clean = match operation {
+                    _ if status.is_empty() => true,
+                    RemoveWorktreeWithSettings { workspace, .. } => {
+                        only_project_settings(Path::new(path), &status, workspace)?
+                    }
+                    _ => false,
+                };
+                if !clean {
                     return Err(CommandError::new(
                         "action_unavailable",
                         "工作树仍有改动、未跟踪文件或忽略文件，请先处理后再移除。",
@@ -833,7 +869,7 @@ impl WorktreeSession {
         })?;
         self.ensure_open()?;
         if !output.status.success() {
-            if matches!(args[0], "remote" | "fetch" | "pull" | "push") {
+            if matches!(args[0], "remote" | "fetch" | "pull" | "push" | "submodule") {
                 return Err(CommandError {
                     code: "git_failed",
                     message: format!("Git {} 失败，请检查远程仓库、权限和分支状态。", args[0]),
@@ -883,6 +919,43 @@ fn check_destination(path: &str) -> Result<(), CommandError> {
         ));
     }
     Ok(())
+}
+
+// Git can collapse an ignored directory into a single record. Check the
+// actual contents as well, including any extra files inside .bushlark.
+fn only_project_settings(
+    root: &Path,
+    status: &str,
+    workspace: &[u8],
+) -> Result<bool, CommandError> {
+    if !status.split_terminator('\0').all(|record| {
+        matches!(
+            record,
+            "! .bushlark/" | "! .bushlark/.gitignore" | "! .bushlark/workspace.json"
+        )
+    }) {
+        return Ok(false);
+    }
+    let dir = root.join(".bushlark");
+    if !dir.symlink_metadata().map_err(io_failed)?.is_dir() {
+        return Ok(false);
+    }
+    let mut count = 0;
+    for entry in fs::read_dir(dir).map_err(io_failed)? {
+        let entry = entry.map_err(io_failed)?;
+        let expected = match entry.file_name().to_str() {
+            Some(".gitignore") => PROJECT_EXCLUDES,
+            Some("workspace.json") => workspace,
+            _ => return Ok(false),
+        };
+        if !entry.file_type().map_err(io_failed)?.is_file()
+            || fs::read(entry.path()).map_err(io_failed)? != expected
+        {
+            return Ok(false);
+        }
+        count += 1;
+    }
+    Ok(count == 2)
 }
 
 fn check_admin_dir(dir: &Path) -> Result<(), CommandError> {

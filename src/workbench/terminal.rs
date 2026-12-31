@@ -58,6 +58,7 @@ impl Terminal {
     pub(super) fn new(
         root: &Path,
         shell: Option<&str>,
+        command: Option<String>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -77,8 +78,12 @@ impl Terminal {
                     .filter(|s| Path::new(s).is_absolute())
             })
             .unwrap_or_else(|| "/bin/zsh".into());
+        let args = match command {
+            Some(text) => vec!["-c".into(), text],
+            None => Vec::new(),
+        };
         let options = tty::Options {
-            shell: Some(tty::Shell::new(program, Vec::new())),
+            shell: Some(tty::Shell::new(program, args)),
             working_directory: Some(root.to_owned()),
             env: [
                 ("TERM".into(), "xterm-256color".into()),

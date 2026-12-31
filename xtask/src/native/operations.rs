@@ -20,8 +20,10 @@ pub(super) fn partial_commit(f: &Fixture) -> Result<()> {
 
     let mut app = f.open(&[&repo], None)?;
     app.ready("copy-oid")?;
-    app.click("include-0")?;
+    ensure!(app.ready("include-0")?.checked == Some(false));
+    ensure!(app.ready("include-1")?.checked == Some(false));
     app.click_with("work-name-1", "count=2")?;
+    ensure!(app.ready("include-file")?.checked == Some(false));
     app.ready_label("hunk-action", "Stage Hunk 1/2")?;
     app.click("next-change")?;
     app.ready_label("hunk-action", "Stage Hunk 2/2")?;
@@ -352,6 +354,7 @@ pub(super) fn stale_confirmation(f: &Fixture) -> Result<()> {
     fs::write(&file, "private\n")?;
 
     let mut app = f.open(&[&repo], None)?;
+    app.click("include-0")?;
     app.click("staged-name-0")?;
     app.command("key cmd-d")?;
     app.ready_label("hunk-action", "Unstage Hunk 1/1")?;
@@ -561,7 +564,7 @@ pub(super) fn switch_during_commit(f: &Fixture) -> Result<()> {
 
     let mut app = f.open(&[&other, &repo], None)?;
     let source = app.switch_project(&repo)?;
-    app.ready("include-0")?;
+    app.click("include-0")?;
     app.command("key cmd-k")?;
     app.command("type completed in background")?;
     app.click("commit-push")?;

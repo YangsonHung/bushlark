@@ -4,7 +4,7 @@ use bushlark_core::{FileRewriteAction, FileRewritePlan};
 use gpui_kit::component::{WindowExt, notification::Notification};
 use gpui_kit::*;
 
-use crate::settings::{language, prefs};
+use crate::settings::language;
 use crate::ui::{form::Form, short_oid};
 use crate::workbench::Workbench;
 
@@ -42,18 +42,13 @@ impl Workbench {
     ) {
         let tr = language(cx);
         let count = plan.count();
-        let note = if prefs(cx).chinese {
-            format!(
-                "将在 {} 上从 {target} 起重写 {count} 个提交。生成新提交时不运行提交钩子。",
-                self.branch
-            )
-        } else {
-            let noun = if count == 1 { "commit" } else { "commits" };
-            format!(
-                "Rewrite {count} {noun} from {target} on {}. New commits skip commit hooks.",
-                self.branch
-            )
-        };
+        let note = tr(
+            "Commits to rewrite on {branch} starting at {target}: {count}. New commits skip commit hooks.",
+            "将在 {branch} 上从 {target} 起重写 {count} 个提交。生成新提交时不运行提交钩子。",
+        )
+        .replace("{count}", &count.to_string())
+        .replace("{target}", &target)
+        .replace("{branch}", &self.branch);
         let mut form = if remove {
             Form::new(
                 tr("Remove Changes from Commit", "从提交中移除更改"),

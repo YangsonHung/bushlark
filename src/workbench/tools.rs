@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use bushlark_core::{ChangedFile, StoredSource, WorktreeSession};
+use bushlark_core::{
+    ChangedFile, RepositoryOperation as Op, StoredSource, SubmoduleInfo, WorktreeSession,
+};
 use gpui_kit::component::{
     Disableable, Sizable, WindowExt, button::Button, h_flex, menu::DropdownMenu,
     notification::Notification, v_flex,
@@ -120,11 +122,6 @@ impl Workbench {
             Panel::Remotes => {
                 self.query(w, cx, WorktreeSession::is_shallow, |this, shallow, _, _| {
                     this.shallow = shallow
-                })
-            }
-            Panel::Worktrees => {
-                self.query(w, cx, WorktreeSession::submodules, |this, modules, _, _| {
-                    this.modules = modules
                 })
             }
             _ => {}
@@ -392,6 +389,125 @@ impl Workbench {
             .into_any_element()
     }
 
+    pub(super) fn add_module(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        self.op_form(
+            Form::new(tr("Add Submodule…", "添加子模块…"), tr("Add", "添加"))
+                .field(tr("Repository URL", "仓库地址"), "")
+                .field(tr("Path in repository", "仓库内路径"), "")
+                .note(tr(
+                    "Git will stage .gitmodules and the submodule path.",
+                    "Git 将暂存 .gitmodules 和子模块路径。",
+                )),
+            "git submodule add",
+            w,
+            cx,
+            |values| Op::AddSubmodule {
+                url: values.fields[0].clone(),
+                path: values.fields[1].clone(),
+            },
+        );
+    }
+
+    fn sync_module(&self, module: SubmoduleInfo, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        self.op_form(
+            Form::new(
+                tr("Sync URL from .gitmodules?", "从 .gitmodules 同步地址？"),
+                tr("Sync", "同步"),
+            )
+            .note(module.path.clone()),
+            "git submodule sync",
+            w,
+            cx,
+            move |_| Op::SyncSubmodule(module.clone()),
+        );
+    }
+
+    pub(super) fn update_module(
+        &mut self,
+        selected: SubmoduleInfo,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tr = language(cx);
+        let owner = cx.weak_entity();
+        if selected.conflicted {
+            self.first_conflict(w, cx);
+            return;
+        }
+        let target = format!(
+            "{}  →  {}",
+            selected.path,
+            short_oid(&selected.expected_oid)
+        );
+        let title = if selected.current_oid.is_none() {
+            tr("Initialize Submodule?", "初始化子模块？")
+        } else {
+            tr("Update Submodule?", "更新子模块？")
+        };
+        Form::new(title, tr("Update", "更新"))
+            .note(target)
+            .open(w, cx, move |_, w, cx| {
+                let module = selected.clone();
+                let _ = owner.update(cx, |this, cx| {
+                    let path = this.session.root().join(&module.path);
+                    // A submodule can also be open in its own project window.
+                    let mut children = cx
+                        .global::<crate::workspace::Projects>()
+                        .open
+                        .iter()
+                        .flat_map(|project| &project.roots)
+                        .filter(|view| {
+                            view.entity_id() != cx.entity_id()
+                                && view.read(cx).session.root() == path
+                        });
+                    if children.clone().any(|child| {
+                        let repo = child.read(cx);
+                        repo.has_edits(cx) || repo.is_busy()
+                    }) {
+                        w.push_notification(
+                            Notification::warning(tr(
+                                "Finish work in the submodule before updating it.",
+                                "请先保存子模块中的编辑并等待 Git 操作完成。",
+                            )),
+                            cx,
+                        );
+                        return;
+                    }
+                    let writes = children
+                        .next()
+                        .map(|child| child.read(cx).writes.clone())
+                        .filter(|lock| !Arc::ptr_eq(lock, &this.writes));
+                    this.write_then(
+                        "git submodule update --init",
+                        w,
+                        cx,
+                        move |s| {
+                            let _write = writes
+                                .as_ref()
+                                .map(|lock| lock.lock().expect("submodule write lock poisoned"));
+                            s.update_submodule(&module)
+                        },
+                        move |_, _, _, cx| {
+                            for project in cx.global::<crate::workspace::Projects>().open.clone() {
+                                for child in &project.roots {
+                                    if child.entity_id() != cx.entity_id()
+                                        && child.read(cx).session.root() == path
+                                    {
+                                        project.update(child, cx, |repo, w, cx| {
+                                            repo.refresh(true, w, cx)
+                                        });
+                                    }
+                                }
+                            }
+                        },
+                    );
+                });
+                true
+            });
+    }
+
     pub(super) fn nested_view(&self, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
@@ -400,12 +516,16 @@ impl Workbench {
             .gap_2()
             .px_2()
             .pt_3()
-            .when(!self.modules.is_empty(), |el| {
-                el.child(label(tr("Submodules", "子模块")).font_weight(FontWeight::SEMIBOLD))
-            })
+            .when(
+                self.panel == Panel::Worktrees && !self.modules.is_empty(),
+                |el| el.child(label(tr("Submodules", "子模块")).font_weight(FontWeight::SEMIBOLD)),
+            )
             .children(self.modules.iter().enumerate().map(|(i, module)| {
                 let path = self.session.root().join(&module.path);
                 let selected = module.clone();
+                let sync = module.clone();
+                let aligned =
+                    !module.conflicted && module.current_oid.as_ref() == Some(&module.expected_oid);
                 let current = module
                     .current_oid
                     .as_deref()
@@ -417,63 +537,66 @@ impl Workbench {
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(label(module.path.clone()).flex_1())
+                            .child(icon(Glyph::FolderGit2).text_color(p.accent))
+                            .child(label(module.path.clone()).flex_1().text_ellipsis_start())
+                            .child(
+                                tool(
+                                    ("sync-module", i),
+                                    Glyph::RefreshCw,
+                                    tr("Sync Submodule URL", "同步子模块地址"),
+                                )
+                                .disabled(
+                                    module.current_oid.is_none()
+                                        || module.conflicted
+                                        || self.busy.is_some(),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| this.sync_module(sync.clone(), w, cx),
+                                )),
+                            )
                             .child(
                                 tool(("open-module", i), Glyph::FolderOpen, tr("Open", "打开"))
                                     .disabled(module.current_oid.is_none())
                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(WorkbenchEvent::Open(path.clone()))
+                                        cx.emit(WorkbenchEvent::SelectRoot(path.clone()))
                                     })),
                             )
                             .child(
                                 tool(
                                     ("update-module", i),
                                     Glyph::Download,
-                                    tr("Update Submodule", "更新子模块"),
+                                    if module.current_oid.is_some() {
+                                        tr("Update Submodule", "更新子模块")
+                                    } else {
+                                        tr("Initialize Submodule", "初始化子模块")
+                                    },
                                 )
-                                .disabled(module.conflicted)
+                                .disabled(module.conflicted || self.busy.is_some())
                                 .on_click(cx.listener(
-                                    move |_, _, w, cx| {
-                                        let owner = cx.weak_entity();
-                                        let selected = selected.clone();
-                                        let target = format!(
-                                            "{}  →  {}",
-                                            selected.path,
-                                            short_oid(&selected.expected_oid)
-                                        );
-                                        Form::new(
-                                            tr("Update Submodule?", "更新子模块？"),
-                                            tr("Update", "更新"),
-                                        )
-                                        .note(target)
-                                        .open(
-                                            w,
-                                            cx,
-                                            move |_, w, cx| {
-                                                let module = selected.clone();
-                                                let _ = owner.update(cx, |this, cx| {
-                                                    this.write(
-                                                        "git submodule update --init",
-                                                        w,
-                                                        cx,
-                                                        move |s| s.update_submodule(&module),
-                                                    )
-                                                });
-                                                true
-                                            },
-                                        );
+                                    move |this, _, w, cx| {
+                                        this.update_module(selected.clone(), w, cx)
                                     },
                                 )),
                             ),
                     )
-                    .child(key_label(
-                        if module.conflicted {
-                            tr("Conflicted", "有冲突").into()
-                        } else {
-                            format!("{current}  →  {}", short_oid(&module.expected_oid))
-                        },
-                        cx,
-                    ))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .pl(px(20.))
+                            .when(aligned, |row| {
+                                row.child(icon(Glyph::Check).size(px(13.)).text_color(p.patch_add))
+                            })
+                            .child(key_label(
+                                if module.conflicted {
+                                    tr("Conflicted", "有冲突").to_owned()
+                                } else if aligned {
+                                    current.to_owned()
+                                } else {
+                                    format!("{current}  →  {}", short_oid(&module.expected_oid))
+                                },
+                                cx,
+                            )),
+                    )
             }))
             .child(
                 Button::new("discover")

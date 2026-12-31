@@ -181,6 +181,31 @@ impl WorktreeSession {
         self.read_submodules()
     }
 
+    /// Open only a checked-out gitlink. Git must not silently walk up to the
+    /// superproject when an empty or deinitialized directory is selected.
+    pub fn open_submodule(
+        &self,
+        module: &SubmoduleInfo,
+    ) -> Result<(Self, crate::WorktreeSummary), CommandError> {
+        self.ensure_open()?;
+        let directory = self.module_directory(&module.path)?;
+        if module.current_oid.is_none() || !self.is_worktree_root(&directory)? {
+            return Err(CommandError::new(
+                "stale_selection",
+                "子模块尚未初始化或已被移除。",
+            ));
+        }
+        let id = format!("{}/{}", self.id, module.path);
+        let (child, summary) = Self::open(id, &directory, self.git.clone())?;
+        if child.root() != directory || summary.head.oid() != module.current_oid.as_deref() {
+            return Err(CommandError::new(
+                "stale_selection",
+                "子模块已变化，请刷新后重试。",
+            ));
+        }
+        Ok((child, summary))
+    }
+
     fn read_submodules(&self) -> Result<Vec<SubmoduleInfo>, CommandError> {
         let output = self.inspect_repository(&self.root, &["ls-files", "--stage", "-z"])?;
         if !output.status.success() {
@@ -229,6 +254,9 @@ impl WorktreeSession {
     }
 
     fn module_directory(&self, path: &str) -> Result<PathBuf, CommandError> {
+        if path.is_empty() || path.contains(['\0', '\r', '\n']) {
+            return Err(CommandError::new("invalid_request", "子模块路径无效。"));
+        }
         let mut directory = self.root.clone();
         for part in Path::new(path).components() {
             if !matches!(part, Component::Normal(_))
@@ -245,6 +273,75 @@ impl WorktreeSession {
             }
         }
         Ok(directory)
+    }
+
+    pub(crate) fn submodule_at_path(&self, path: &str) -> Result<bool, CommandError> {
+        Ok(self
+            .read_submodules()?
+            .iter()
+            .any(|m| Path::new(path).starts_with(&m.path)))
+    }
+
+    pub(crate) fn check_new_module(&self, path: &str) -> Result<(), CommandError> {
+        let directory = self.module_directory(path)?;
+        if path.starts_with(['-', ':'])
+            || path
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".bushlark"))
+            || directory.try_exists().map_err(io_failed)?
+        {
+            return Err(CommandError::new(
+                "invalid_request",
+                "请选择仓库内尚不存在的子模块目录。",
+            ));
+        }
+        let state = self.read_state()?;
+        if self.current_operation(&state)?.is_some()
+            || state
+                .files
+                .iter()
+                .any(|file| file.view.unmerged || file.view.path == ".gitmodules")
+        {
+            return Err(CommandError::new(
+                "action_unavailable",
+                "请先处理 .gitmodules 的更改和当前 Git 操作。",
+            ));
+        }
+        if self.submodule_at_path(path)? {
+            return Err(CommandError::new(
+                "invalid_request",
+                "请在对应的子模块中添加嵌套仓库。",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_submodule(&self, selected: &SubmoduleInfo) -> Result<(), CommandError> {
+        if selected.conflicted
+            || selected.current_oid.is_none()
+            || !self.read_submodules()?.contains(selected)
+        {
+            return Err(CommandError::new(
+                "stale_selection",
+                "子模块已变化或尚未初始化。",
+            ));
+        }
+        let path = exact_pathspec(OsStr::new(&selected.path));
+        let mut args = ["submodule", "sync", "--"].map(OsStr::new).to_vec();
+        args.push(&path);
+        let output = self.git.run(GitRequest {
+            root: Some(&self.root),
+            args: &args,
+            input: None,
+            editor: None,
+        })?;
+        if !output.status.success() {
+            return Err(CommandError::new(
+                "git_failed",
+                "无法同步子模块的远程地址。",
+            ));
+        }
+        self.ensure_open()
     }
 
     fn check_module_checkout(&self, selected: &SubmoduleInfo) -> Result<(), CommandError> {

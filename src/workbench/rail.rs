@@ -1,7 +1,11 @@
+mod drag;
+
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
-        Sizable,
+        ElementExt, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{ContextMenuExt, DropdownMenu},
@@ -13,8 +17,13 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 
 use super::{Panel, Workbench};
-use crate::settings::{Settings, Translate, language, save_settings};
+use crate::settings::{Settings, Translate, language};
+use crate::shortcuts::{BrowseFiles, ShowChanges, ShowTerminal, hint};
 use crate::ui::{icon, menu_item, theme::palette};
+use drag::{DockBounds, DraggedTool, Preview};
+
+const BUTTON: f32 = 30.;
+const BUTTON_GAP: f32 = 8.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Tool {
@@ -25,6 +34,27 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
+    pub(super) fn min_side_height(self) -> Pixels {
+        px(if self == Tool::Commit { 255. } else { 98. })
+    }
+
+    pub(super) fn min_bottom_height(self) -> Pixels {
+        px(if self == Tool::Commit { 252. } else { 118. })
+    }
+
+    pub(super) fn bottom_height(self, w: &Window) -> Pixels {
+        ((w.viewport_size().height - px(70.)) * 0.35).max(self.min_bottom_height())
+    }
+
+    fn name(self, tr: Translate) -> &'static str {
+        match self {
+            Self::Commit => tr("Commit", "提交"),
+            Self::Project => tr("Project", "项目"),
+            Self::Terminal => tr("Terminal", "终端"),
+            Self::Git => "Git",
+        }
+    }
+
     fn glyph(self) -> Glyph {
         match self {
             Self::Commit => Glyph::GitCommitHorizontal,
@@ -43,12 +73,12 @@ pub(crate) enum Slot {
 }
 
 impl Slot {
-    const ALL: [Self; 3] = [Self::Top, Self::Lower, Self::Bottom];
+    pub(super) const ALL: [Self; 3] = [Self::Top, Self::Lower, Self::Bottom];
 
-    fn move_label(self, tr: Translate) -> &'static str {
+    pub(super) fn move_label(self, tr: Translate) -> &'static str {
         match self {
-            Self::Top => tr("Move to Upper Left", "移到左上方"),
-            Self::Lower => tr("Move to Lower Left", "移到左下方"),
+            Self::Top => tr("Move to Left Top", "移到左上方"),
+            Self::Lower => tr("Move to Left Bottom", "移到左下方"),
             Self::Bottom => tr("Move to Bottom", "移到底部"),
         }
     }
@@ -57,11 +87,14 @@ impl Slot {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RailLayout {
     groups: [Vec<Tool>; 3],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    project_removed: bool,
 }
 
 impl Default for RailLayout {
     fn default() -> Self {
         Self {
+            project_removed: false,
             groups: [
                 vec![Tool::Commit],
                 vec![Tool::Project],
@@ -71,14 +104,18 @@ impl Default for RailLayout {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct ToolRail {
     layout: RailLayout,
+    bounds: Rc<RefCell<DockBounds>>,
+    preview: WeakEntity<Preview>,
     active: [Option<Tool>; 3],
+    sidebar_hidden: bool,
     pub(super) focused: Option<Tool>,
-    pub(super) last_side: Slot,
+    last_side: Slot,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Swap(Tool),
     Group(Slot),
@@ -93,7 +130,10 @@ impl ToolRail {
         }
         let mut rail = Self {
             layout,
+            bounds: Rc::default(),
+            preview: WeakEntity::new_invalid(),
             active: [None; 3],
+            sidebar_hidden: false,
             focused: None,
             last_side: Slot::Top,
         };
@@ -102,15 +142,63 @@ impl ToolRail {
         rail
     }
 
+    pub(super) fn side_tools(&self, w: &Window) -> [Option<Tool>; 2] {
+        let top = self.active(Slot::Top);
+        let lower = self.active(Slot::Lower);
+        if w.viewport_size().height < px(640.)
+            && self.active(Slot::Bottom).is_some()
+            && top.is_some()
+            && lower.is_some()
+        {
+            return [self.active(self.last_side), None];
+        }
+        [top, lower]
+    }
+
+    pub(super) fn min_top_height(&self, w: &Window) -> Pixels {
+        self.side_tools(w)
+            .into_iter()
+            .flatten()
+            .map(Tool::min_side_height)
+            .sum::<Pixels>()
+            .max(px(148.))
+            + px(5.)
+    }
+
+    pub(super) fn side_split(&self, w: &Window, upper: Tool, lower: Tool) -> (Pixels, bool) {
+        let height = w.viewport_size().height - px(70.);
+        let available = if self.active(Slot::Bottom).is_some() {
+            height * 0.65
+        } else {
+            height
+        };
+        let larger = (available * 0.5).max(px(410.)).min(available * 0.69);
+        let lower_height = if lower == Tool::Commit {
+            larger
+        } else if upper == Tool::Commit {
+            available - larger
+        } else {
+            available / 2.
+        };
+        (lower_height, available < px(820.))
+    }
+
+    fn tools(&self, slot: Slot) -> impl Iterator<Item = Tool> {
+        self.layout.groups[slot as usize]
+            .iter()
+            .copied()
+            .filter(|&tool| tool != Tool::Project || !self.layout.project_removed)
+    }
+
     fn open_side_panels(&mut self) {
         for slot in [Slot::Top, Slot::Lower] {
             if self.active(slot).is_some() {
                 continue;
             }
-            self.active[slot as usize] = self.layout.groups[slot as usize]
-                .iter()
-                .copied()
-                .find(|tool| matches!(tool, Tool::Commit | Tool::Project));
+            let tool = self
+                .tools(slot)
+                .find(|&tool| matches!(tool, Tool::Commit | Tool::Project));
+            self.active[slot as usize] = tool;
         }
     }
 
@@ -122,6 +210,9 @@ impl ToolRail {
     }
 
     pub(super) fn active(&self, slot: Slot) -> Option<Tool> {
+        if self.sidebar_hidden && slot != Slot::Bottom {
+            return None;
+        }
         self.active[slot as usize]
     }
 
@@ -134,6 +225,7 @@ impl ToolRail {
         self.active[slot as usize] = Some(tool);
         self.focused = Some(tool);
         if slot != Slot::Bottom {
+            self.sidebar_hidden = false;
             self.last_side = slot;
         }
     }
@@ -189,37 +281,59 @@ impl ToolRail {
     }
 }
 
-#[derive(Clone, Copy)]
-struct DraggedTool {
-    owner: EntityId,
-    tool: Tool,
-}
-
-impl Render for DraggedTool {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        h_flex()
-            .justify_center()
-            .size(px(30.))
-            .rounded(px(6.))
-            .shadow_md()
-            .bg(p.paper)
-            .opacity(0.75)
-            .child(icon(self.tool.glyph()).size(px(19.5)).text_color(p.ink))
-    }
-}
-
 impl Workbench {
+    pub(super) fn toggle_sidebar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.rail.sidebar_hidden = self.has_side(w);
+        if !self.rail.sidebar_hidden {
+            if self.rail.active(Slot::Top).is_none() && self.rail.active(Slot::Lower).is_none() {
+                self.rail.open_side_panels();
+            }
+            self.rail_changed(cx);
+            if self.wide_document() {
+                self.show_log(w, cx);
+            }
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn move_tool(
+        &mut self,
+        tool: Tool,
+        slot: Slot,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rail.place(tool, Target::Group(slot));
+        self.save_rail(w, cx);
+    }
+
+    pub(super) fn set_project_removed(
+        &mut self,
+        removed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rail.layout.project_removed != removed {
+            self.rail.layout.project_removed = removed;
+            if removed {
+                self.hide_tool(Tool::Project, w, cx);
+            }
+            self.save_rail(w, cx);
+        }
+    }
+
     fn save_rail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let saved = &mut cx
             .global_mut::<Settings>()
             .repositories
             .get_mut(self.session.root())
             .unwrap()
+            .project
             .rail;
         if *saved != self.rail.layout {
             saved.clone_from(&self.rail.layout);
-            save_settings(w, cx);
+            self.save_project(w, cx);
         }
         self.rail_changed(cx);
     }
@@ -227,47 +341,36 @@ impl Workbench {
     fn rail_button(&self, tool: Tool, window: &Window, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
+        let name = tool.name(tr);
         let (id, hint) = match tool {
-            Tool::Commit => ("changes-panel", tr("Commit  ⌘0", "提交  ⌘0")),
-            Tool::Project => ("files-panel", tr("Project  ⌘1", "项目  ⌘1")),
-            Tool::Terminal => ("terminal", tr("Terminal  ⌥F12", "终端  ⌥F12")),
-            Tool::Git => ("console", "Git"),
+            Tool::Commit => ("changes-panel", hint(name, &ShowChanges, cx)),
+            Tool::Project => ("files-panel", hint(name, &BrowseFiles, cx)),
+            Tool::Terminal => ("terminal", hint(name, &ShowTerminal, cx)),
+            Tool::Git => ("console", name.to_owned()),
         };
         let active = self.tool_visible(tool, window);
         let primary = active && self.rail.focused == Some(tool);
-        let owner = cx.entity_id();
         let mut button = Button::new(id)
             .when_else(
                 primary,
                 |el| el.primary(),
                 |el| el.ghost().when(active, |el| el.bg(p.hover)),
             )
-            .tooltip(hint)
+            .tooltip(hint.clone())
             .accessibility_label(hint)
             .toggled(active)
             .with_size(px(26.))
-            .size(px(30.))
+            .size(px(BUTTON))
             .rounded(px(6.))
             .icon(icon(tool.glyph()).text_color(if primary { p.primary_ink } else { p.muted }))
-            .on_click(cx.listener(move |this, _, w, cx| this.toggle_tool(tool, w, cx)))
-            .drag_over::<DraggedTool>(move |style, drag, _, _| {
-                if drag.owner == owner && drag.tool != tool {
-                    style.border_2().border_color(p.accent)
-                } else {
-                    style
-                }
-            })
-            .on_drop(cx.listener(move |this, drag: &DraggedTool, w, cx| {
-                if drag.owner == owner && drag.tool != tool {
-                    this.rail.place(drag.tool, Target::Swap(tool));
-                    this.save_rail(w, cx);
-                }
-            }));
-        button
-            .interactivity()
-            .on_drag(DraggedTool { owner, tool }, |drag, _, _, cx| {
-                cx.new(|_| *drag)
-            });
+            .on_click(cx.listener(move |this, _, w, cx| this.toggle_tool(tool, w, cx)));
+        button.interactivity().on_drag(
+            DraggedTool {
+                owner: cx.weak_entity(),
+                tool,
+            },
+            DraggedTool::start,
+        );
         let owner = cx.weak_entity();
         let current = self.rail.slot(tool);
         button
@@ -278,8 +381,7 @@ impl Workbench {
                             &owner,
                             slot.move_label(tr),
                             move |this, w, cx| {
-                                this.rail.place(tool, Target::Group(slot));
-                                this.save_rail(w, cx);
+                                this.move_tool(tool, slot, w, cx);
                             },
                         ));
                     }
@@ -293,17 +395,27 @@ impl Workbench {
         let tr = language(cx);
         let p = palette(cx);
         let owner = cx.weak_entity();
+        let project_removed = self.rail.layout.project_removed;
         Button::new("more-tools")
             .ghost()
             .tooltip(tr("More", "更多"))
             .accessibility_label(tr("More", "更多"))
             .with_size(px(26.))
-            .size(px(30.))
+            .size(px(BUTTON))
             .rounded(px(6.))
             .icon(icon(Glyph::Ellipsis).text_color(p.muted))
             .dropdown_menu(move |mut menu, _, _| {
+                if project_removed {
+                    menu = menu.item(
+                        menu_item(&owner, tr("Project", "项目"), |this, w, cx| {
+                            this.show_project(w, cx)
+                        })
+                        .icon(icon(Glyph::Folder)),
+                    );
+                }
                 for (panel, glyph) in [
                     (Panel::Worktrees, Glyph::FolderGit2),
+                    (Panel::Submodules, Glyph::GitBranch),
                     (Panel::Remotes, Glyph::Cloud),
                     (Panel::Shelves, Glyph::Layers),
                 ] {
@@ -355,37 +467,40 @@ impl Workbench {
 
     pub(super) fn rail(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let owner = cx.entity_id();
+        let preview = self.rail.preview.upgrade().filter(|_| cx.has_active_drag());
+        let placement = preview
+            .as_ref()
+            .and_then(|preview| preview.read(cx).placement(&self.rail, window));
+        let (layout, placeholder) = match &placement {
+            Some((Target::Group(slot), next)) => (next, Some(*slot)),
+            _ => (&self.rail, None),
+        };
+        let moving = preview.as_ref().map(|preview| preview.read(cx).drag.tool);
+        self.rail.bounds.borrow_mut().reset(placeholder);
         let group = |slot: Slot| {
-            v_flex().gap(px(8.)).items_center().children(
-                self.rail.layout.groups[slot as usize]
-                    .iter()
-                    .map(|&tool| self.rail_button(tool, window, cx)),
-            )
+            v_flex()
+                .gap(px(BUTTON_GAP))
+                .items_center()
+                .children(layout.tools(slot).map(|tool| {
+                    let bounds = self.rail.bounds.clone();
+                    div()
+                        .size(px(BUTTON))
+                        .flex_shrink_0()
+                        .when(moving != Some(tool), |cell| {
+                            cell.child(self.rail_button(tool, window, cx))
+                        })
+                        .on_prepaint(move |rect, _, _| {
+                            bounds.borrow_mut().buttons[tool as usize] = Some(rect)
+                        })
+                }))
         };
         let gap = |slot: Slot| {
+            let bounds = self.rail.bounds.clone();
             h_flex()
                 .id(("rail-drop", slot as usize))
-                .w(px(34.))
+                .w_full()
                 .justify_center()
-                .rounded(px(4.))
-                .drag_over::<DraggedTool>(move |style, drag, _, _| {
-                    if drag.owner != owner {
-                        return style;
-                    }
-                    let style = style.bg(p.accent_light).border_color(p.accent);
-                    if slot == Slot::Bottom {
-                        style.border_b_2()
-                    } else {
-                        style.border_t_2()
-                    }
-                })
-                .on_drop(cx.listener(move |this, drag: &DraggedTool, w, cx| {
-                    if drag.owner == owner {
-                        this.rail.place(drag.tool, Target::Group(slot));
-                        this.save_rail(w, cx);
-                    }
-                }))
+                .on_prepaint(move |rect, _, _| bounds.borrow_mut().gaps[slot as usize] = rect)
         };
         v_flex()
             .items_center()
@@ -402,7 +517,7 @@ impl Workbench {
                     .test_support(),
             )
             .child(group(Slot::Lower))
-            .child(div().h(px(8.)))
+            .child(div().h(px(BUTTON_GAP)))
             .child(self.more_tools(cx))
             .child(gap(Slot::Lower).flex_1().test_support())
             .child(gap(Slot::Bottom).flex_1().test_support())

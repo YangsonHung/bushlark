@@ -49,9 +49,9 @@ pub use integration::{
     RebaseOptions, RebasePlan, ResetMode, ResetPlan, TodoAction,
 };
 pub use operations::{
-    BranchUpdate, PullMode, PushCommit, PushPreview, RemoteInfo, RemoteRefAction, RemoteRefPlan,
-    RepositoryInfo, RepositoryOperation, StashEntry, TrackedBranch, UpstreamInfo, WorktreeInfo,
-    protected_branch,
+    BranchUpdate, PROJECT_EXCLUDES, PullMode, PushCommit, PushPreview, RemoteInfo, RemoteRefAction,
+    RemoteRefPlan, RepositoryInfo, RepositoryOperation, StashEntry, TrackedBranch, UpstreamInfo,
+    WorktreeInfo, protected_branch,
 };
 pub use record::{
     ChangeAction, ChangeSelection, CommitChecks, CommitOptions, CommitPlan, CommitSource,
@@ -453,13 +453,25 @@ impl WorktreeSession {
 
     fn ensure_open(&self) -> Result<(), CommandError> {
         if self.closed.load(Ordering::Acquire) {
-            Err(CommandError::new(
+            return Err(CommandError::new(
                 "stale_worktree",
                 "工作树会话已切换，请使用当前工作树。",
-            ))
-        } else {
-            Ok(())
+            ));
         }
+        // After submodule deinit, Git would otherwise discover the parent
+        // repository from the empty directory left behind.
+        if !self
+            .root
+            .join(".git")
+            .try_exists()
+            .map_err(git::io_failed)?
+        {
+            return Err(CommandError::new(
+                "stale_worktree",
+                "工作树已移除或子模块已取消初始化，请重新打开仓库。",
+            ));
+        }
+        Ok(())
     }
 
     fn history_session(&self, history_id: &str) -> Result<Arc<HistorySession>, CommandError> {

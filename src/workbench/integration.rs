@@ -20,9 +20,7 @@ use super::{
     tabs::Document,
 };
 use crate::settings::language;
-use crate::ui::{
-    copy_text, form::Form, head_label, icon, label, menu_item, short_oid, theme::palette,
-};
+use crate::ui::{copy_text, form::Form, head_label, icon, label, short_oid, theme::palette};
 
 impl Workbench {
     pub(super) fn commit_menu(
@@ -52,17 +50,17 @@ impl Workbench {
                 PopupMenuItem::new(tr("Copy Subject", "复制提交主题"))
                     .on_click(move |_, _, cx| copy_text(summary.clone(), cx)),
             )
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Show Changes", "显示更改"),
                 move |this, w, cx| this.open_commit_patch(show.clone(), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Browse Files at Revision", "浏览此版本的文件"),
                 move |this, w, cx| this.browse_files(Some(browse.clone()), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Create Patch…", "创建补丁…"),
                 move |this, w, cx| {
@@ -75,14 +73,14 @@ impl Workbench {
                     );
                 },
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Compare with Working Tree", "与工作树比较"),
                 move |this, w, cx| this.compare(compare.clone(), None, w, cx),
             ));
         if let Some(other) = self.log.compare.clone() {
             let oid = oid.clone();
-            menu = menu.item(menu_item(
+            menu = menu.item(Self::root_menu_item(
                 owner,
                 tr("Compare Revisions", "比较两个版本"),
                 move |this, w, cx| this.compare(other.clone(), Some(oid.clone()), w, cx),
@@ -98,24 +96,24 @@ impl Workbench {
         let drop = oid.clone();
         menu = menu
             .separator()
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("New Branch…", "新建分支…"),
                 move |this, w, cx| this.create_branch(Some(branch.clone()), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("New Tag…", "新建标签…"),
                 move |this, w, cx| this.create_tag(Some(tag.clone()), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Check Out Revision…", "签出提交…"),
                 move |this, w, cx| this.checkout_revision(checkout.clone(), w, cx),
             ))
             .separator()
             .item(
-                menu_item(
+                Self::root_menu_item(
                     owner,
                     tr("Cherry-Pick…", "拣选…"),
                     move |this, w, cx| {
@@ -124,25 +122,25 @@ impl Workbench {
                 )
                 .disabled(head),
             )
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Revert Commit…", "还原提交…"),
                 move |this, w, cx| {
                     this.integration_confirm(IntegrationAction::Revert(revert.clone()), w, cx)
                 },
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Reset Current Branch to Here…", "将当前分支重置到此处…"),
                 move |this, w, cx| this.reset_form(reset.clone(), w, cx),
             ))
             .separator()
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Edit Commit Message…", "编辑提交说明…"),
                 move |this, w, cx| this.rewrite(reword.clone(), Some(TodoAction::Reword), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Drop Commit…", "丢弃提交…"),
                 move |this, w, cx| this.rewrite(drop.clone(), Some(TodoAction::Drop), w, cx),
@@ -153,13 +151,13 @@ impl Workbench {
                 .current()
                 .is_some_and(|r| !r.parent_oids.is_empty())
         {
-            menu = menu.item(menu_item(
+            menu = menu.item(Self::root_menu_item(
                 owner,
                 tr("Undo Last Commit…", "撤销最近提交…"),
                 |this, w, cx| this.reset_preview("HEAD^".into(), ResetMode::Soft, w, cx),
             ));
         }
-        menu.item(menu_item(
+        menu.item(Self::root_menu_item(
             owner,
             tr("Interactively Rebase from Here…", "从此处交互式变基…"),
             move |this, w, cx| this.rewrite(oid.clone(), None, w, cx),
@@ -428,21 +426,13 @@ impl Workbench {
                                 .iter()
                                 .filter(|item| item.action == TodoAction::Drop)
                                 .count();
-                            let note = if tr("en", "zh") == "en" {
-                                format!(
-                                    "Rewrite {} commits on {}. {} commits will be dropped.",
-                                    plan.entries.len(),
-                                    this.branch,
-                                    dropped
-                                )
-                            } else {
-                                format!(
-                                    "将重写 {} 上的 {} 个提交，其中丢弃 {} 个。",
-                                    this.branch,
-                                    plan.entries.len(),
-                                    dropped
-                                )
-                            };
+                            let note = tr(
+                                "Commits to rewrite on {branch}: {count}. Commits to drop: {dropped}.",
+                                "将重写 {branch} 上的 {count} 个提交，其中丢弃 {dropped} 个。",
+                            )
+                            .replace("{count}", &plan.entries.len().to_string())
+                            .replace("{dropped}", &dropped.to_string())
+                            .replace("{branch}", &this.branch);
                             Form::new(
                                 tr("Rewrite history?", "重写提交历史？"),
                                 tr("Start Rebase", "开始变基"),

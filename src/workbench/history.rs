@@ -3,6 +3,9 @@ mod details;
 mod file_rewrite;
 mod filters;
 mod log;
+mod project;
+
+pub(crate) use project::ProjectLog;
 
 pub(super) use branches::{BranchComparison, BranchEvent};
 
@@ -87,7 +90,8 @@ impl History {
     }
 
     pub fn filter_active(&self) -> bool {
-        self.filters.author.is_some()
+        self.filters.current_author
+            || self.filters.author.is_some()
             || self.filters.since.is_some()
             || self.filters.until.is_some()
             || self.filters.path.is_some()
@@ -107,7 +111,14 @@ fn last_lane(rows: &[HistoryRow]) -> usize {
 }
 
 fn graph(row: &HistoryRow, head: bool, cx: &App) -> impl IntoElement + use<> {
-    draw_graph(row, head, last_lane(std::slice::from_ref(row)), 158., cx)
+    draw_graph(
+        row,
+        head,
+        last_lane(std::slice::from_ref(row)),
+        158.,
+        None,
+        cx,
+    )
 }
 
 fn draw_graph(
@@ -115,11 +126,29 @@ fn draw_graph(
     head: bool,
     last_lane: usize,
     lane_width: f32,
+    placement: Option<&project::ProjectRow>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let colors = palette(cx).lanes;
-    let node = row.node_column;
-    let segments = row.segments.clone();
+    let offset = placement.map_or(0, |item| item.offset);
+    let node = offset + row.node_column;
+    let mut segments = row.segments.clone();
+    if let Some(item) = placement {
+        for edge in &mut segments {
+            edge.from_column += offset;
+            edge.to_column += offset;
+        }
+        segments.extend(
+            item.through
+                .iter()
+                .map(|&column| bushlark_core::GraphSegment {
+                    from_column: column,
+                    from_edge: RowEdge::Top,
+                    to_column: column,
+                    to_edge: RowEdge::Bottom,
+                }),
+        );
+    }
     let spacing = (lane_width / last_lane.max(1) as f32).min(17.);
     let width = last_lane as f32 * spacing + 32.;
     canvas(

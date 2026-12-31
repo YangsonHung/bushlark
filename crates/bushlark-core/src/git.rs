@@ -136,6 +136,11 @@ impl SystemGit {
         if matches!(verb, Some("clone" | "submodule")) {
             command.args(["-c", "core.hooksPath=/dev/null"]);
         }
+        if verb == Some("submodule") && request.args.get(1) == Some(&OsStr::new("add")) {
+            // The destination is a directory name, then a pathspec in Git's
+            // internal add. A literal '*' must not stage its siblings.
+            command.arg("--literal-pathspecs");
+        }
         if matches!(
             verb,
             Some("clone" | "fetch" | "pull" | "push" | "submodule")

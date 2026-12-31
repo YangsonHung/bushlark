@@ -1,149 +1,106 @@
-# Bushlark
+<p align="center">
+  <img src="resources/icons/icon.png" width="96" alt="">
+</p>
+<h1 align="center">Bushlark</h1>
+<p align="center"><strong>原生 macOS Git 客户端。在同一个窗口里追踪提交历史、按行提交改动、解决冲突。</strong></p>
+<p align="center">
+  <a href="https://github.com/YangsonHung/bushlark/releases/latest">下载 Apple 芯片版</a> &nbsp; / &nbsp;
+  <a href="docs/features/2026-11-30-MacOSClient/guide.zh-CN.md">工作台指南</a> &nbsp; / &nbsp;
+  <a href="https://github.com/YangsonHung/bushlark/issues/new">反馈问题</a>
+</p>
 
-[English](README.md) | **简体中文**
+<p align="center">
+  <a href="README.md">English</a> | <strong>简体中文</strong> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.de.md">Deutsch</a> | <a href="README.fr.md">Français</a> | <a href="README.es.md">Español</a> | <a href="README.pt-BR.md">Português (Brasil)</a>
+</p>
 
-<img src="resources/icons/icon.png" alt="Bushlark 应用图标" width="88">
-
-Bushlark 是面向 Apple 芯片 Mac 的 Git 客户端。桌面界面使用 Rust、[GPUI](https://github.com/zed-industries/gpui) 和 [GPUI Kit](https://github.com/longbridge/gpui-kit)，通过系统 Git 读写仓库。
+![Bushlark 工作台左侧是尚未勾选的改动，中间合并显示三个仓库的历史，右侧是所选提交的文件](resources/screenshots/workbench.png)
 
 ## 安装
 
-Bushlark 需要配备 Apple 芯片的 Mac、macOS 13.3 或更高版本以及系统 Git。
-
-### Homebrew
+需要 Apple 芯片 Mac、macOS 13.3 或更高版本及系统 Git。使用 Homebrew 从 [Bushlark tap](https://github.com/YangsonHung/homebrew-tap) 安装。
 
 ```sh
 brew install --cask yangsonhung/tap/bushlark
 ```
 
-已通过 [Homebrew tap](https://github.com/YangsonHung/homebrew-tap) 安装的用户，请先执行 `brew update`，再执行 `brew upgrade --cask bushlark`。
+升级时依次运行 `brew update` 和 `brew upgrade --cask bushlark`。
 
-### 手动安装
+<details>
+<summary>手动安装 DMG 并校验下载文件</summary>
 
-从 [GitHub 最新发布页](https://github.com/YangsonHung/bushlark/releases/latest) 下载 Apple 芯片版 DMG 和 `SHA256SUMS`。将两个文件放在同一目录，在该目录执行以下命令。
+从[同一发布页](https://github.com/YangsonHung/bushlark/releases/latest)下载 Apple 芯片版 DMG 和 `SHA256SUMS`，放在同一目录，在该目录执行以下命令。
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 ```
 
-校验通过后打开 DMG，把 **Bushlark.app** 拖入**应用程序**。应用采用 ad hoc 签名，未经 Apple 公证。
+校验通过后打开 DMG，将 **Bushlark.app** 拖入**应用程序**。校验失败请丢弃镜像。应用采用 ad hoc 签名，未经 Apple 公证。
 
-### macOS 提示应用已损坏
+</details>
 
-如果 macOS 阻止启动，请核对下载来源和校验值。校验值不匹配时请删除该镜像。也可以[从源码运行](#从源码运行)。
+## 只提交部分改动
+
+1. 按 `⌘O` 打开仓库，在**提交**面板勾选文件。
+2. 双击文件打开差异。按 `F7` 定位区块，或拖动行号选择几行，再用工具栏的勾选按钮将提交范围限定为选中的改动。
+3. 按 `⌘K` 输入提交说明，再按 `⌘Enter` 提交。其余改动留在工作区。
+
+**习惯先暂存再提交？** 在**设置 → 版本控制 → Git**中启用**使用暂存区提交**。暂存和取消暂存按钮会立即修改 Git 索引。
+
+## 常用工作流
+
+- **追踪改动。** 按分支、作者或路径筛选提交图，追溯文件改名前的行历史，或比较两次提交。
+- **整理历史。** 按文件拆分提交，或通过交互式变基调整提交顺序。遇到冲突时，重新打开工作树即可处理冲突，继续或中止变基。
+- **切换项目。** 可以在新窗口打开仓库，也可以替换当前项目。各工作树的终端和提交草稿相互独立。
+- **管理子模块。** 在 **Git → 子模块** 中添加、初始化、更新子模块或同步远程地址。选择**全部仓库**浏览多个仓库的提交，点击顶栏切换操作对象。
+
+## 语言与设置
+
+按 `⌘,` 打开设置，选择**语言**，也可以搜索语言的本地名称，如 `Deutsch`。Bushlark 从 0.7.0 版起支持九种语言。
+
+语言、字体和配色会在所有窗口同步预览。**应用**保存并保留弹窗，**确定**保存并关闭，**取消**只放弃上次保存以来的改动。
+
+工具窗口布局、分支收藏和提交书签保存在项目的 `.bushlark/workspace.json` 中。目录里自带 `.gitignore`，本地设置默认不会出现在更改列表中。
 
 ## 从源码运行
 
-安装 Xcode、Rust 和系统 Git。在仓库根目录运行以下命令。首次构建时 Cargo 会下载依赖。
+安装 Xcode、Rust 和 Git。在仓库根目录任选一条命令，打开启动页或直接打开指定工作树。
 
 ```sh
 cargo run --locked --release
-```
-
-启动时可以直接传入一个或多个工作树路径。
-
-```sh
 cargo run --locked --release -- /path/to/project /path/to/linked-worktree
 ```
 
-## 调整工具窗口
-
-把左栏的提交、项目、终端或 Git 图标拖到另一个图标上，两者会交换位置。右键点击图标可移到左上、左下或底部。不同组可以同时显示，同组点击切换，再次点击收起。每棵工作树单独记住布局。通过**更多 → 重置工具布局**恢复默认排列。
-
-默认情况下，终端和 Git 控制台共用底部区域。终端在当前工作树根目录启动本地 Shell。点击 **+** 新建会话，用旁边的下拉菜单选择 Shell。隐藏终端或切到 Git 控制台后，会话继续运行。右侧铃铛打开通知面板。
-
-## 用工作台处理变更
-
-1. 从启动页新建、克隆或打开仓库，也可以把仓库目录拖到窗口。每棵工作树使用独立窗口，打开同一工作树的子目录会切回已有窗口。点击顶栏项目名，在已打开的项目和最近项目中选择。直接输入路径或分支名筛选，也可以在菜单里按 `⌘F` 聚焦筛选框。用方向键选择，按 Enter 打开。
-2. 在中央提交图中选中一个提交，双击右侧文件查看与第一父提交的差异。单击分支名筛选历史，签出使用分支操作菜单。
-3. 在左侧**提交**面板勾选文件。双击文件打开差异，用上下箭头定位区块，或拖动行号选取行。用勾选按钮限定该文件本次提交的范围。暂存按钮会立即修改 Git 索引。
-4. 输入说明后按 `⌘Enter`。要先整理暂存区再提交，可在**设置 → 版本控制**启用**使用暂存区提交**。
-
-单击文件或目录可选中行。按住 `⌘` 增减选中项，按住 `⇧` 连选。选中行不会改变提交勾选。点击目录旁的复选框可以批量勾选或取消。使用暂存区时，按空格只处理与当前行同属暂存区或工作区的选中项。
-
-通过**视图选项**切换目录分组、暂存状态分组和未跟踪文件的显示方式。启用**预览差异**后，单击文件可复用预览标签，双击固定打开。**定位当前文件**会展开父目录并滚动到文件所在行。点击**贮藏**浏览 Git stash 记录，通过**更多 → 搁置**打开本地搁置记录。
-
-勾选模式下，部分暂存的文件默认只提交已暂存的版本。新发现的已跟踪文件改动会进入活动列表。手动勾选后，刷新不会把新出现的文件自动加入本次提交。若需直接编辑索引，在适用的文本差异菜单里选择**三栏编辑暂存区**。中间一栏的保存操作只更新索引。
-
-| 入口 | 可以完成的操作 |
-| --- | --- |
-| 提交记录 | 文字、哈希、分支、作者、日期和路径筛选，书签、双提交比较、历史文件树、验签、按文件应用更改、拣选、还原、重置、交互式变基 |
-| 文件 | 查找文件、编辑工作区文本、查看文件或选中行的历史、逐行注释、追踪重命名前的版本、与剪贴板比较 |
-| 差异 | 双栏或单列、词级或字符级高亮、折叠、搜索、图片对照、独立窗口、整文件或部分暂存与取消暂存 |
-| 分支与远程 | 创建、切换、跟踪、重命名与删除本地分支，标签，比较两侧独有提交，管理远程，批量快进分支，获取所有已打开仓库，拉取和预览推送提交及文件 |
-| 工作树 | 新建、打开、锁定、移动、移除、清理失效记录，查找嵌套仓库，查看或更新子模块 |
-| 贮藏与搁置 | 在新分支恢复 Git stash，按文件恢复贮藏或搁置，预览、导出或应用补丁 |
-| 冲突恢复 | 打开暂停的工作树，在三方编辑器选择两侧内容或手动编辑结果，确认后继续、跳过或中止适用的操作 |
-
-在提交详情中右键文件，可以正向或反向应用更改、提取更改到新提交，或从原提交中移除更改。提取会保留分支末端的文件树和本地改动。移除前请先提交或贮藏已跟踪文件的本地改动。后续提交由 Git 重放，冲突可继续或中止。直接完成后，只要分支仍指向本次重写的结果，就能从日志工具栏撤销。
-
-按文件重写历史会调用 `git commit-tree`，普通提交钩子不会运行。客户端遵循 `commit.gpgSign`。重写已签名的提交时需要重新签名。当前受保护分支上的已发布提交不能改写。
-
-交互式变基支持线性提交范围。左侧显示 Git 阶段 2，变基时是上游及已重放的提交。右侧显示阶段 3，变基时是正在重放的提交。符号链接冲突可以选择链接目标。子模块冲突仅更新父仓库索引里记录的提交，子模块工作区的文件保持不变。远程认证沿用本机配置的凭据助手和 SSH 环境。
-
-在 **Git → 仓库身份与签名** 中设置本地作者姓名、邮箱、签名格式、密钥 ID 或公钥路径及默认签名开关。关联工作树共用该配置。清空字段可移除本地覆盖。私钥由现有签名工具或 SSH 代理管理。
-
-拣选或还原合并提交时可以选择主线父提交。使用 **Git → 变基** 时，第一个字段指定重放范围的上游。新基底留空时使用该上游，也可以单独指定新基底、保留合并结构和原本为空的提交。
-
-提交选项支持修改作者、追加 `Signed-off-by`、使用 Git 已配置的密钥签名、运行 Git 钩子、检查空白字符和新增的 TODO 或 FIXME。签名与验签使用本机 Git 配置。
-
-推送预览以本地远程跟踪引用为准。需要最新状态时先获取。推送地址与获取地址不一致时，预览会显示全部可达提交并禁用强推。删除远程分支或标签使用绑定目标对象的租约。`main` 和 `master` 禁止强推和远程删除。
-
-## 快捷键
-
-| 按键 | 操作 |
-| --- | --- |
-| `⌘O` / `⌘N` | 打开或新建仓库 |
-| `⌘1` / `⌘9` / `⌘0` | 文件、提交记录、提交面板 |
-| `⌃V` / `⌘3` | 查找项目文件、分支、标签、已加载的提交和 Git 操作 |
-| `⌘L` / `⌘2` | 聚焦日志搜索、查看书签 |
-| `⌥F12` | 显示或隐藏终端 |
-| `⌘T` / `⌘W` | 终端聚焦时新建或关闭会话 |
-| `⌘K` / `⌘Enter` | 聚焦提交说明、提交 |
-| `⌥⌘Enter` / `⇧⌘K` | 提交并预览推送、推送 |
-| `⌃M` / `⌃⌥M` | 提交说明历史与模板、切换修订模式 |
-| `⇧⌘M` / `⌥⌘A` / `⌥⌘Z` | 移至更改列表、暂存文件、还原未暂存改动 |
-| `⌘T` / `⌘R` | 终端外拉取、刷新 |
-| `⌃⇧→` / `⌃⇧←` | 在差异中切到下一个或上一个文件 |
-| `⌘D` / `F7` / `⇧F7` | 显示差异、下一处、上一处 |
-| `⌘,` | 设置主题、字体、语言、差异与版本控制偏好 |
-
-在**设置 → 外观**中选择**亮色**或**暗色**。两种模式分别保存主题色、背景、文字、新增和删除五项颜色。选择色块后，可点击推荐色、输入 `#RRGGBB` 色值，或点击输入框左侧的色块调整色相、饱和度和亮度。应用会根据实际背景调整文字和差异高亮的对比度。输入框右侧的重置按钮只恢复当前颜色，**恢复默认配色**只重置当前模式。所有窗口同步预览，点击**应用**保存，点击**取消**恢复原主题。界面默认使用 macOS 系统字体，代码使用 JetBrains Mono。
-
-原生版在 `~/Library/Application Support/com.yangsonhung.bushlark/settings.json` 保存新偏好、最近仓库和更改列表。旧版网页存储中的偏好不会自动导入。仓库中的提交、分支、暂存区和 Git 操作进度直接从磁盘读取。
-
-## 构建安装包
-
-在 Apple 芯片 Mac 上，进入仓库根目录运行 [Rust 打包工具](xtask/src/package.rs)。
-
-```sh
-cargo xtask package-macos
-```
-
-打包后可直接使用 `target/macos/Bushlark.app`，也可在 `target/macos/<版本号>/` 取得 DMG、`SHA256SUMS` 和本地 Homebrew cask。打包工具收集依赖许可证，检查 arm64 可执行文件和临时签名，在隐藏窗口中验证应用启动，再校验磁盘映像。安装包要求 macOS 13.3 或更高版本，已验证环境见[客户端验收](docs/features/2026-11-30-MacOSClient/overview.md)。
-
-在线发布 DMG 时，请在下载处同时提供该构建的完整对应源码，包括构建和安装所用的脚本，且不额外收费。详见 [GPLv3 第 6 条](LICENSE)。
-
-## 验证
+### 验证
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --release --all-targets -- -D warnings
 cargo test --locked --workspace --release
+cargo build --locked --release
 cargo xtask verify-native
 ```
 
-最后一条命令在隔离的临时 Git 仓库和隐藏的原生窗口内验证交互，需要有图形会话的 macOS。发布包不启用测试驱动。
+最后一条命令需要 macOS 图形会话，使用隔离的临时仓库和隐藏的原生窗口验证交互。
 
-## 文档与许可证
+### 构建安装包
 
-- [技术架构](docs/architecture/ARCHITECTURE.md)、[技术选型](docs/architecture/ANALYSIS.md)、[客户端功能和验收边界](docs/features/2026-11-30-MacOSClient/overview.md)
-- [项目协作规则](AGENTS.md)、[提交问题](https://github.com/YangsonHung/bushlark/issues/new)
+```sh
+cargo xtask package-macos
+```
 
-Bushlark 自有源码采用 [GNU 通用公共许可证第 3 版](LICENSE)，仅适用第 3 版（`GPL-3.0-only`）。历史版本的许可见对应 Git 标签下的 `LICENSE` 文件。
+应用位于 `target/macos/Bushlark.app`，DMG、校验文件和 Homebrew cask 位于 `target/macos/<version>/`。
 
-第三方代码、字体和图标保留各自的许可证。应用包的 `Contents/Resources/licenses/` 目录包含许可声明和适用 MPL 的依赖源码。
+## 开发与致谢
 
-工作流参考 [Rebased](https://github.com/DetachHead/rebased)、[OpenIDEA](https://github.com/l0ng-ai/openidea) 和 [Winc](https://github.com/DEEIX-AI/Winc)。
+- [技术架构](docs/architecture/ARCHITECTURE.md) / [技术选型](docs/architecture/ANALYSIS.md) / [客户端验收](docs/features/2026-11-30-MacOSClient/overview.md)
+- [协作指南](AGENTS.md) / [GPUI](https://github.com/zed-industries/gpui) / [GPUI Kit](https://github.com/longbridge/gpui-kit)
+
+工作流设计参考了 [Rebased](https://github.com/DetachHead/rebased)、[OpenIDEA](https://github.com/l0ng-ai/openidea)、[Winc](https://github.com/DEEIX-AI/Winc)。
+
+## 许可证
+
+Bushlark 自有源码采用 [GPL-3.0-only](LICENSE)。在线分发 DMG 时，请在下载处免费提供完整对应源码和构建脚本。历史版本的许可见对应 Git 标签。
+
+第三方资源保留各自的许可证。应用包中的 `Contents/Resources/licenses/` 包含许可声明及适用 MPL 的依赖源码。
 
 [文件图标](resources/licenses/vscode-icons.txt) / [Inter](resources/licenses/inter.txt) / [JetBrains Mono](resources/licenses/jetbrains-mono.txt)

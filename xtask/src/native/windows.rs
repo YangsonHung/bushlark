@@ -27,6 +27,15 @@ pub(super) fn launcher_round_trip(f: &Fixture) -> Result<()> {
     )?;
 
     let mut app = f.open(&[], Some(&settings))?;
+    ensure!(
+        !app.ready("recent-0")?.selected,
+        "A fresh launcher should not highlight a project"
+    );
+    app.command("key down")?;
+    ensure!(
+        app.ready("recent-0")?.selected,
+        "The first Down must select the first project"
+    );
     app.command("resize 880 580")?;
     wait_for_size(&mut app, 880.0, 580.0)?;
     app.command("key end")?;
@@ -37,11 +46,11 @@ pub(super) fn launcher_round_trip(f: &Fixture) -> Result<()> {
     })?;
     app.command("resize 1280 730")?;
     wait_for_size(&mut app, 1280.0, 730.0)?;
-    for _ in 0..2 {
+    for open in ["key enter", "click id:recent-0"] {
         app.command("key cmd-shift-w")?;
         wait_for_size(&mut app, 880.0, 580.0)?;
         app.ready("recent-0")?;
-        app.command("key enter")?;
+        app.command(open)?;
         wait_for_size(&mut app, 1280.0, 730.0)?;
     }
     app.command("key cmd-shift-w")?;
@@ -51,10 +60,17 @@ pub(super) fn launcher_round_trip(f: &Fixture) -> Result<()> {
     app.command("key enter")?;
     let opened = app.until("windows", |state| Ok(state.windows[0].title != "Bushlark"))?;
     assert_eq!(opened.windows[0].title, "keyboard — Bushlark");
-    app.finish()?;
-    println!(
-        "PASS  keyboard navigation restores each window size and opens an exact path over prefix matches"
+    app.command("key cmd-shift-w")?;
+    app.ready_label("recent-0", "keyboard")?;
+    app.command("move id:recent-0")?;
+    app.click("forget-0")?;
+    app.ready_label("recent-0", "keyboard-repository")?;
+    ensure!(
+        app.command("windows")?.windows[0].title == "Bushlark",
+        "Removing a recent project must not open it"
     );
+    app.finish()?;
+    println!("PASS  keyboard and single-click opening restore window sizes and prefer exact paths");
     Ok(())
 }
 
@@ -89,6 +105,12 @@ pub(super) fn project_windows(f: &Fixture) -> Result<()> {
     app.command("key w")?;
     app.ready_label("project-recent-0", "workbench-two")?;
     app.command("key enter")?;
+    app.ready_label("open-new-window", "New Window")?;
+    ensure!(
+        !recent.join(".bushlark").exists(),
+        "The chooser must not create project settings"
+    );
+    app.click("open-new-window")?;
     let opened = app.until("windows", |state| Ok(state.windows.len() == 2))?;
     ensure!(
         opened.windows.iter().all(|win| !win.visible),
@@ -96,6 +118,8 @@ pub(super) fn project_windows(f: &Fixture) -> Result<()> {
     );
     let second = app.switch_project(&recent)?;
     assert_ne!(second, main);
+    ensure!(recent.join(".bushlark/workspace.json").is_file());
+    assert_eq!(git(&recent, &["status", "--porcelain"])?, "");
     app.command("key cmd-k")?;
     app.command("type keep this draft")?;
     assert_eq!(app.switch_project(&first)?, main);
@@ -143,10 +167,94 @@ pub(super) fn project_windows(f: &Fixture) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn submodule_roots(f: &Fixture) -> Result<()> {
+    let parent = f.init("superproject")?;
+    for name in ["api", "web"] {
+        let child = f.init(&format!("source-{name}"))?;
+        fs::write(child.join("README.md"), name)?;
+        git(&child, &["add", "README.md"])?;
+        git(&child, &["commit", "-qm", name])?;
+        git(&child, &["branch", "topic"])?;
+        git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--",
+                path_str(&child),
+                name,
+            ],
+        )?;
+        git(&parent.join(name), &["branch", "topic", "origin/topic"])?;
+    }
+    git(&parent, &["commit", "-qm", "both roots"])?;
+    let mut app = f.open(&[&parent], None)?;
+    app.ready("scope-head")?;
+    app.absent("scope-all")?;
+    app.ready("log-root-2").context("initial combined log")?;
+    app.click("history-paths")?;
+    let api = app.ready_label("filter-root-1", "api")?;
+    ensure!(api.selected);
+    app.click("filter-root-1")?;
+    app.absent("log-root-2")?;
+    let filtered = app.ready("filter-root-1")?;
+    ensure!(!filtered.selected && api.bounds.y == filtered.bounds.y);
+    app.command("key backspace")?;
+    app.ready("log-root-2")
+        .context("clearing the root filter")?;
+    app.click("new-log-tab")?;
+    app.click("scope-head")?;
+    app.click("tab-log")?;
+    app.ready_label("tab-log", "Log: All Repositories")?;
+    app.ready("log-root-2").context("restored project tab")?;
+    app.ready_label("project-path-0", "api")?;
+    app.click("project-path-0")?;
+    app.ready_label("project-path-1", "api/README.md")?;
+    app.click_with("project-path-1", "count=2")?;
+    app.ready_label("repository-root", "api")?;
+    app.ready("edit-history")?;
+    app.command("key cmd-9")?;
+    app.ready("log-root-2")
+        .context("returning from the submodule editor")?;
+    app.ready_label("ref-1-refs/heads/topic", "topic")?;
+    app.click_with("ref-2-refs/heads/topic", "right")?;
+    app.command(r#"click label:"Check Out""#)?;
+    app.ready_label("repository-root", "web")?;
+    app.ready_label("branch", "topic")?;
+    assert_eq!(
+        git(&parent.join("web"), &["branch", "--show-current"])?,
+        "topic\n"
+    );
+    assert_eq!(
+        git(&parent.join("api"), &["branch", "--show-current"])?,
+        "main\n"
+    );
+    assert_eq!(git(&parent, &["branch", "--show-current"])?, "main\n");
+    app.command("key cmd-k")?;
+    app.command("type keep the web draft")?;
+    app.click("ref-1-refs/heads/topic")?;
+    app.ready_label("repository-root", "api")?;
+    app.command("key cmd-shift-w")?;
+    app.ready_label("submit", "Close Repository")?;
+    app.command("key escape")?;
+    app.finish()?;
+    assert_eq!(git(&parent, &["status", "--porcelain"])?, "");
+    println!(
+        "PASS  a submodule branch menu targets its own repository and protects inactive drafts"
+    );
+    Ok(())
+}
+
 pub(super) fn project_trees(f: &Fixture) -> Result<()> {
     let repo = f.init("project-trees")?;
-    fs::create_dir_all(repo.join("src/nested"))?;
-    fs::write(repo.join("src/nested/example.rs"), "example\n")?;
+    git(
+        &repo,
+        &["config", "user.email", "fixture+current@example.invalid"],
+    )?;
+    fs::create_dir_all(repo.join("src/nested/child"))?;
+    fs::write(repo.join("src/nested/child/example.rs"), "example\n")?;
     fs::write(repo.join("src/lib.rs"), "lib\n")?;
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-qm", "source"])?;
@@ -154,7 +262,15 @@ pub(super) fn project_trees(f: &Fixture) -> Result<()> {
     git(&repo, &["branch", "team/feature/topic"])?;
     fs::write(repo.join("README.md"), "readme\n")?;
     git(&repo, &["add", "-A"])?;
-    git(&repo, &["commit", "-qm", "docs"])?;
+    git(
+        &repo,
+        &[
+            "commit",
+            "--author=Bushlark Fixture <other@example.invalid>",
+            "-qm",
+            "docs",
+        ],
+    )?;
     let head = &git(&repo, &["rev-parse", "HEAD"])?[..8];
 
     let mut app = f.open(&[&repo], None)?;
@@ -165,11 +281,17 @@ pub(super) fn project_trees(f: &Fixture) -> Result<()> {
     assert_eq!(app.command("find label:src/nested")?.count, 0);
     app.click("project-path-0")?;
     app.ready_label("project-path-1", "src/nested")?;
-    assert_eq!(app.command("find label:src/nested/example.rs")?.count, 0);
+    assert_eq!(app.command("find label:src/nested/child")?.count, 0);
     app.click("project-path-1")?;
-    app.ready_label("project-path-2", "src/nested/example.rs")?;
-    app.click("project-path-0")?;
+    app.ready_label("project-path-2", "src/nested/child")?;
+    app.click("expand-project")?;
+    app.ready_label("project-path-3", "src/nested/child/example.rs")?;
+    app.click("collapse-project")?;
     app.until("find label:src/nested", |state| Ok(state.count == 0))?;
+    app.command("key x")?;
+    app.ready_label("project-path-0", "src/nested/child/example.rs")?;
+    app.command("key escape")?;
+    app.ready_label("project-path-0", "src")?;
 
     app.click("hide-project")?;
     app.absent("project-root")?;
@@ -202,15 +324,24 @@ pub(super) fn project_trees(f: &Fixture) -> Result<()> {
     app.click("clear-scope")?;
     app.ready_label("copy-oid", head)?;
     app.click("history-paths")?;
+    app.ready("select-path")?;
+    app.click("select-path-tree")?;
     app.ready_label("path-item-0", "src")?;
     app.click("path-item-0")?;
+    app.ready_label("path-item-1", "src/nested")?;
+    app.click("apply-filter")?;
     app.ready_label("copy-oid", base)?;
     app.click("history-user")?;
-    app.click("user-item-0")?;
-    app.ready("clear-user")?;
+    app.click("user-me")?;
+    app.ready_label("history-user", "User: me")?;
     app.click("clear-paths")?;
-    app.ready_label("copy-oid", head)?;
+    app.ready_label("copy-oid", base)?;
+    app.absent("summary-1")?;
     app.ready("clear-user")?;
+    app.click("history-user")?;
+    app.ready_label("recent-user-0", "me")?;
+    app.command("key backspace")?;
+    app.ready_label("copy-oid", head)?;
     app.command("resize 800 580")?;
     app.ready("hide-branches")?;
     app.click("hide-branches")?;
@@ -228,6 +359,17 @@ pub(super) fn project_trees(f: &Fixture) -> Result<()> {
 }
 
 pub(super) fn locate_project_file(f: &Fixture) -> Result<()> {
+    fn locate(app: &mut Driver) -> Result<()> {
+        app.click("project-options")?;
+        app.command(r#"move role:menuitem label:"Behavior""#)?;
+        app.until(
+            r#"find role:menuitem label:"Select Opened File""#,
+            |state| Ok(state.count > 0),
+        )?;
+        app.command(r#"click role:menuitem label:"Select Opened File""#)?;
+        Ok(())
+    }
+
     let repo = f.init("locate-file")?;
     let settings = f.root.join("locate-settings");
     fs::create_dir(&settings)?;
@@ -259,7 +401,7 @@ pub(super) fn locate_project_file(f: &Fixture) -> Result<()> {
     app.ready("close-tab-0")?;
     app.click("files-panel")?;
     app.ready_label("project-path-0", "alpha.txt")?;
-    app.click("locate-project")?;
+    locate(&mut app)?;
     ensure!(
         app.ready_label("project-path-1", "bravo.png")?.selected,
         "Locate did not select bravo.png"
@@ -271,7 +413,7 @@ pub(super) fn locate_project_file(f: &Fixture) -> Result<()> {
     app.click_with("project-path-2", "count=2")?;
     app.ready("close-tab-1")?;
     app.click("project-path-0")?;
-    app.click("locate-project")?;
+    locate(&mut app)?;
     ensure!(
         app.ready_label("project-path-2", "charlie.txt")?.selected,
         "Locate did not select charlie.txt"
@@ -323,6 +465,52 @@ pub(super) fn dock_tools(f: &Fixture) -> Result<()> {
     let settings = f.root.join("tool-settings");
     git(&repo, &["commit", "--allow-empty", "-qm", "base"])?;
     let mut app = f.open(&[&repo], Some(&settings))?;
+    let folder = app.ready("files-panel")?.bounds;
+    let project = app.ready("project-root")?.bounds;
+    let changes = app.ready("commit-page")?.bounds;
+    app.command("down id:files-panel")?;
+    app.command(format!("move {} {}", folder.x + 22., folder.y + 7.))?;
+    app.ready_label("dock-hint", "Move to Left Bottom")?;
+    let preview = app.ready("dock-preview")?.bounds;
+    ensure!(
+        preview.y > changes.y && preview.y < project.y && preview.width > project.width,
+        "Project drag should tint its lower panel"
+    );
+    app.command("move id:log-search")?;
+    app.absent("dock-preview")?;
+    app.absent("dock-hint")?;
+    app.command("move id:changes-panel")?;
+    app.ready_label("dock-hint", "Swap with Commit")?;
+    app.command("key escape")?;
+    app.absent("dock-drag")?;
+    app.command("up id:changes-panel")?;
+    assert_eq!(app.ready("files-panel")?.bounds.y, folder.y);
+
+    app.command("down id:files-panel")?;
+    app.command("move id:rail-drop-2")?;
+    app.ready_label("dock-hint", "Move to Bottom")?;
+    let marker = app.ready("dock-marker")?.bounds;
+    app.command("up id:rail-drop-2")?;
+    app.absent("dock-preview")?;
+    ensure!(
+        (app.ready("files-panel")?.bounds.y - marker.y).abs() < 1.,
+        "Bottom drop did not match the marker"
+    );
+    app.command("drag id:files-panel to id:rail-drop-1 steps=8")?;
+    app.ready("project-root")?;
+    assert_eq!(app.ready("files-panel")?.bounds.y, folder.y);
+
+    app.command("drag id:files-panel to id:rail-drop-0 steps=8")?;
+    app.absent("commit-page")?;
+    app.command("down id:files-panel")?;
+    app.command("move id:rail-drop-1")?;
+    app.ready_label("dock-hint", "Move to Left Bottom")?;
+    let placeholder = app.ready("dock-marker")?.bounds;
+    let point = format!("{} {}", placeholder.x + 15., placeholder.y + 15.);
+    app.command(format!("move {point}"))?;
+    app.ready_label("dock-hint", "Move to Left Bottom")?;
+    app.command(format!("up {point}"))?;
+    app.ready("commit-page")?;
     app.ready("project-root")?;
     app.command("drag id:files-panel to id:changes-panel steps=10")?;
     let folder = app.ready("files-panel")?.bounds;
@@ -399,8 +587,6 @@ pub(super) fn dock_tools(f: &Fixture) -> Result<()> {
     );
     app.click("hide-activity")?;
     app.finish()?;
-    println!(
-        "PASS  toolbar order persists and bottom terminal keeps its session across Git switches"
-    );
+    println!("PASS  dock previews, cancellation, grouping, saved order and terminal sessions");
     Ok(())
 }

@@ -89,14 +89,7 @@ impl Blame {
             tr("Annotation options", "注释选项"),
         )
         .dropdown_menu(move |mut menu, _, _| {
-            for (title, value) in [
-                (
-                    tr("Color by revision order", "按提交顺序着色"),
-                    BlameColor::Revision,
-                ),
-                (tr("Color by author", "按作者着色"), BlameColor::Author),
-                (tr("Hide colors", "隐藏颜色"), BlameColor::Off),
-            ] {
+            for (title, value) in BlameColor::options(tr) {
                 menu = menu.item(PopupMenuItem::new(title).checked(value == color).on_click(
                     move |_, w, cx| {
                         cx.global_mut::<Settings>()
@@ -107,12 +100,7 @@ impl Blame {
                 ));
             }
             menu = menu.separator();
-            for (title, value) in [
-                (tr("Full name", "全名"), BlameName::Full),
-                (tr("First name", "名"), BlameName::First),
-                (tr("Last name", "姓"), BlameName::Last),
-                (tr("Initials", "姓名首字母"), BlameName::Initials),
-            ] {
+            for (title, value) in BlameName::options(tr) {
                 menu = menu.item(PopupMenuItem::new(title).checked(value == name).on_click(
                     move |_, w, cx| {
                         cx.global_mut::<Settings>()

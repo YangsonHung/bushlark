@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{
     Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
     h_flex,
     input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp},
     popover::Popover,
@@ -55,7 +55,7 @@ enum Item {
     },
 }
 
-fn short_path(path: &Path) -> String {
+pub(super) fn short_path(path: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME")
         && let Ok(rest) = path.strip_prefix(home)
     {
@@ -64,70 +64,64 @@ fn short_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-pub(super) fn badge(name: &str, path: &Path, size: f32, cx: &App) -> Div {
-    let hash = path
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .fold(0usize, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(usize::from(*byte))
-        });
-    let (fill, ink) = palette(cx).project_badge(hash);
-    let initial = name
-        .chars()
-        .next()
-        .unwrap_or('B')
-        .to_uppercase()
-        .take(1)
+// Each pair runs from the lower-left to the upper-right of the project icon.
+// Hash the abbreviated path so a different home folder doesn't change its color.
+pub(super) fn project_colors(path: &Path) -> [Hsla; 2] {
+    const COLORS: [[u32; 2]; 8] = [
+        [0x88a959, 0xa0a359],
+        [0x7078bf, 0x947bc5],
+        [0x447ea1, 0x53a39e],
+        [0xa36693, 0xbb7896],
+        [0xaf7160, 0xca9562],
+        [0x538c76, 0x71a985],
+        [0x9576b0, 0xbc8072],
+        [0x5e83e9, 0x3a92b9],
+    ];
+    let hash = short_path(path).bytes().fold(0usize, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+    });
+    COLORS[hash % COLORS.len()].map(|hex| rgb(hex).into())
+}
+
+pub(super) fn badge(name: &str, colors: [Hsla; 2]) -> Div {
+    let mut parts = name
+        .split(['-', '_', ' ', '.'])
+        .filter_map(|part| part.chars().next());
+    let first = parts.next().unwrap_or('B');
+    let initials = std::iter::once(first)
+        .chain(parts.next_back())
+        .filter_map(|c| c.to_uppercase().next())
         .collect::<String>();
+    let size = match initials.chars().count() {
+        1 => 13.,
+        _ if initials.is_ascii() => 11.5,
+        _ => 9.,
+    };
     h_flex()
         .justify_center()
         .flex_shrink_0()
-        .size(px(size))
-        .rounded(px(size * 0.23))
-        .bg(fill)
-        .text_color(ink)
+        .size(px(20.))
+        .rounded(px(4.))
+        .bg(linear_gradient(
+            45.,
+            linear_color_stop(colors[0], 0.),
+            linear_color_stop(colors[1], 1.),
+        ))
+        .text_color(Hsla::white())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(size * 0.64))
-        .child(initial)
+        .text_size(px(size))
+        .child(initials)
 }
 
 impl Workspace {
-    pub(super) fn project_menu(&self, window: &Window, cx: &mut Context<Self>) -> Popover {
-        let tr = language(cx);
-        let p = palette(cx);
-        let mut trigger = h_flex().gap(px(6.)).text_size(px(13.)).text_color(p.ink);
-        if let Some(repo) = Projects::current(window, cx) {
-            let repo = repo.read(cx);
-            trigger = trigger
-                .child(badge(&repo.name, repo.session.root(), 20., cx))
-                .child(
-                    label(repo.name.clone())
-                        .max_w(px(156.))
-                        .font_weight(FontWeight::NORMAL),
-                );
-        } else {
-            trigger = trigger
-                .child(icon(Glyph::FolderGit2))
-                .child(tr("Projects", "项目"));
-        }
+    pub(super) fn project_menu(&self, trigger: Button, cx: &Context<Self>) -> Popover {
         let owner = cx.weak_entity();
         Popover::new("project-popover")
             .offset(px(4.))
             .appearance(false)
             .open(self.switcher.open)
             .track_focus(&self.switcher.focus)
-            .trigger(
-                Button::new("project-switcher")
-                    .ghost()
-                    .accessibility_label(tr("Switch Project", "切换项目"))
-                    .h(px(29.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .child(
-                        trigger.child(icon(Glyph::ChevronDown).size(px(12.)).text_color(p.muted)),
-                    ),
-            )
+            .trigger(trigger)
             .on_open_change(cx.listener(|this, open, _, cx| {
                 this.switcher.open = *open;
                 this.switcher.reset();
@@ -368,7 +362,7 @@ impl Workspace {
             .items_start()
             .w_full()
             .gap_2()
-            .child(badge(&name, path, 20., cx))
+            .child(badge(&name, project_colors(path)))
             .child(
                 v_flex()
                     .min_w_0()

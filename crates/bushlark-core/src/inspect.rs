@@ -104,6 +104,43 @@ impl WorktreeSession {
         Ok(oid.trim_end().to_owned())
     }
 
+    /// A checkout may include team settings. Keep the local workspace file
+    /// out of the index, even when an existing .gitignore is customized.
+    pub fn check_project_settings(&self) -> Result<(), CommandError> {
+        let dir = self.root.join(".bushlark");
+        let workspace = ".bushlark/workspace.json";
+        if dir.is_symlink() || dir.join(".git").exists() {
+            return Err(CommandError::new("invalid_path", ".bushlark"));
+        }
+        let ignore = ".bushlark/.gitignore";
+        let tracked = self.inspect(&["ls-files", "-z", "--", workspace, ignore])?;
+        if tracked.split('\0').any(|path| path == workspace) {
+            return Err(CommandError::new(
+                "tracked_file",
+                "Git 正在跟踪 .bushlark/workspace.json。",
+            ));
+        }
+        if dir.join(".gitignore").is_file() {
+            let output = run(
+                self.git.as_ref(),
+                Some(&self.root),
+                &["check-ignore", "-q", "--", workspace],
+            )?;
+            if !output.status.success() {
+                return Err(CommandError::new(
+                    "not_ignored",
+                    ".bushlark/.gitignore 未排除 workspace.json。",
+                ));
+            }
+        } else if tracked.split('\0').any(|path| path == ignore) {
+            return Err(CommandError::new(
+                "tracked_file",
+                "Git 正在跟踪已删除的 .bushlark/.gitignore。",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn commit_parents(&self, revision: &str) -> Result<Vec<String>, CommandError> {
         let oid = self.resolve_commit(revision)?;
         let record = self.inspect(&["rev-list", "--parents", "-n", "1", &oid, "--"])?;
@@ -357,6 +394,75 @@ impl WorktreeSession {
         paths.sort_unstable();
         paths.dedup();
         Ok(paths)
+    }
+
+    /// The project browser can show an empty, untracked directory before
+    /// its first file exists. Keep these out of revision and path filters.
+    pub fn project_directories(&self) -> Result<Vec<String>, CommandError> {
+        self.ensure_open()?;
+        let output = run(
+            self.git.as_ref(),
+            Some(&self.root),
+            &[
+                "ls-files",
+                "--others",
+                "--directory",
+                "--exclude-standard",
+                "-z",
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(CommandError::from_git(
+                "git_failed",
+                "无法读取项目目录。",
+                &output,
+            ));
+        }
+        Ok(output
+            .stdout
+            .split(|b| *b == 0)
+            .filter_map(|name| name.strip_suffix(b"/"))
+            .filter(|name| *name != b".bushlark")
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect())
+    }
+
+    pub fn create_project_entry(&self, name: &str, directory: bool) -> Result<(), CommandError> {
+        let _guard = self.diff.lock().expect("worktree operation lock poisoned");
+        self.ensure_open()?;
+        relative_file(name)?;
+        let mut target = self.root.clone();
+        for part in name.split('/') {
+            if part.is_empty()
+                || part == "."
+                || part.eq_ignore_ascii_case(".git")
+                || part.eq_ignore_ascii_case(".bushlark")
+            {
+                return Err(CommandError::new(
+                    "invalid_request",
+                    "请选择仓库内的普通路径。",
+                ));
+            }
+            target.push(part);
+            if target.is_symlink() || target.join(".git").exists() {
+                return Err(CommandError::new(
+                    "invalid_request",
+                    "不能通过链接或其他工作树创建文件。",
+                ));
+            }
+        }
+        if self.submodule_at_path(name)? {
+            return Err(CommandError::new(
+                "invalid_request",
+                "请打开对应的子模块后再创建文件。",
+            ));
+        }
+        if directory {
+            fs::create_dir(target).map_err(file_error)?;
+        } else {
+            fs::File::create_new(target).map_err(file_error)?;
+        }
+        Ok(())
     }
 
     pub fn revision_file(&self, revision: &str, relative: &Path) -> Result<Vec<u8>, CommandError> {

@@ -4,9 +4,68 @@ use std::{
 };
 
 use bushlark_core::{ChangeSelection, ChangedFile, CommitSource, FileDiff, FilePart};
-use gpui_kit::App;
+use gpui_kit::{
+    assets::IconName as Glyph,
+    base::{Checkbox, CheckboxIndicator, CheckboxState},
+    prelude::FluentBuilder,
+    *,
+};
 
 use crate::settings::{RepositoryPrefs, prefs};
+use crate::ui::{icon, theme::palette};
+
+// Keep the 16 pt indicator independent of the interface font's rem size.
+// The 22 pt target fits in both a change row and the diff gutter.
+pub(super) fn commit_checkbox(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    checked: bool,
+    partial: bool,
+    cx: &App,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Checkbox {
+    let p = palette(cx);
+    let state = if partial {
+        CheckboxState::Indeterminate
+    } else if checked {
+        CheckboxState::Checked
+    } else {
+        CheckboxState::Unchecked
+    };
+    let indicator = CheckboxIndicator::new()
+        .state(state)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(16.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(p.input_border)
+        .bg(p.paper.blend(p.ink.opacity(0.06)))
+        .when(checked || partial, |el| {
+            let glyph = if partial { Glyph::Minus } else { Glyph::Check };
+            el.bg(p.primary)
+                .border_color(p.primary)
+                .child(icon(glyph).size(px(14.)).text_color(p.primary_ink))
+        });
+    Checkbox::new(id)
+        .state(state)
+        .accessibility_label(title)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .h(px(22.))
+        .px(px(1.))
+        .gap(px(6.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .focus_visible(move |el| el.bg(p.focus.opacity(0.4)))
+        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+        .on_change(move |state, _, w, cx| change(&(state == CheckboxState::Checked), w, cx))
+        .child(indicator)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ChangedLine {
@@ -54,7 +113,6 @@ enum Inclusion {
 pub struct CommitSelection {
     files: BTreeMap<String, Inclusion>,
     operation: bool,
-    explicit: bool,
 }
 
 impl CommitSelection {
@@ -62,33 +120,18 @@ impl CommitSelection {
         self.operation || prefs(cx).staging
     }
 
-    pub fn update_files(
-        &mut self,
-        before: &[ChangedFile],
-        after: &[ChangedFile],
-        operation: bool,
-        repo: &RepositoryPrefs,
-    ) {
+    // A status refresh can retire a choice, but cannot opt another file in.
+    pub fn update_files(&mut self, files: &[ChangedFile], operation: bool) {
         self.operation = operation;
-        let visible: HashSet<_> = after
-            .iter()
-            .filter(|f| !f.unmerged)
-            .map(|f| &f.id)
-            .collect();
-        self.files.retain(|id, _| visible.contains(id));
-        if self.explicit {
+        if self.files.is_empty() {
             return;
         }
-        let known: HashSet<_> = before.iter().map(|f| &f.id).collect();
-        for file in after {
-            if !file.unmerged
-                && file.worktree_status != '?'
-                && !known.contains(&file.id)
-                && repo.list_for(&file.path) == repo.active_list.as_deref()
-            {
-                self.files.insert(file.id.clone(), Inclusion::File);
-            }
-        }
+        let visible: HashSet<_> = files
+            .iter()
+            .filter(|file| !file.unmerged)
+            .map(|file| &file.id)
+            .collect();
+        self.files.retain(|id, _| visible.contains(id));
     }
 
     pub fn select_list(
@@ -96,7 +139,6 @@ impl CommitSelection {
         files: &[ChangedFile],
         repo: &RepositoryPrefs,
         name: Option<&str>,
-        follow_new_files: bool,
     ) {
         for file in files {
             let include =
@@ -105,7 +147,6 @@ impl CommitSelection {
                 self.set(&file.id, include);
             }
         }
-        self.explicit = !follow_new_files;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -113,14 +154,12 @@ impl CommitSelection {
     }
     pub fn clear(&mut self) {
         self.files.clear();
-        self.explicit = false;
     }
     pub fn includes(&self, id: &str) -> bool {
         self.files.contains_key(id)
     }
 
     pub fn set(&mut self, id: &str, include: bool) {
-        self.explicit = true;
         if include {
             self.files.insert(id.to_owned(), Inclusion::File);
         } else {
@@ -154,7 +193,6 @@ impl CommitSelection {
     }
 
     pub fn toggle_part(&mut self, diff: Arc<FileDiff>, staged: bool, lines: &[ChangedLine]) {
-        self.explicit = true;
         let id = diff.file_id.clone();
         let mut part = match self.files.remove(&id) {
             Some(Inclusion::Partial(part)) if part.staged == staged => part,

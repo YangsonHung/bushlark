@@ -4,19 +4,23 @@ use gpui_kit::component::{TitleBar, WindowExt, notification::Notification};
 use gpui_kit::*;
 
 use super::{Opened, Workspace};
-use crate::settings::{Recent, language};
-use crate::shortcuts::Quit;
+use crate::settings::{Recent, Settings, language};
+use crate::shortcuts::{self, Quit};
 use crate::workbench::Workbench;
 
 #[derive(Clone)]
-pub(super) struct Project {
+pub(crate) struct Project {
     pub window: AnyWindowHandle,
+    // The first root owns the project. The active workbench can be a submodule.
+    pub roots: Vec<Entity<Workbench>>,
+    pub timeline: std::rc::Rc<crate::workbench::ProjectLog>,
+    pub hidden_roots: HashSet<PathBuf>,
     pub workbench: Entity<Workbench>,
     pub info: Recent,
 }
 
 #[derive(Default)]
-pub(super) struct Projects {
+pub(crate) struct Projects {
     pub open: Vec<Project>,
     pub launcher: Option<AnyWindowHandle>,
     pub opening: HashSet<PathBuf>,
@@ -53,11 +57,24 @@ impl Projects {
     }
 
     pub fn current(window: &Window, cx: &App) -> Option<Entity<Workbench>> {
+        Self::for_window(window, cx).map(|project| project.workbench.clone())
+    }
+
+    pub fn for_window<'a>(window: &Window, cx: &'a App) -> Option<&'a Project> {
         cx.global::<Self>()
             .open
             .iter()
-            .find(|project| project.window == window.window_handle())
-            .map(|project| project.workbench.clone())
+            .find(|p| p.window == window.window_handle())
+    }
+
+    pub fn roots(cx: &Context<Workbench>) -> Vec<Entity<Workbench>> {
+        let current = cx.entity();
+        cx.global::<Self>()
+            .open
+            .iter()
+            .find(|project| project.roots.contains(&current))
+            .map(|project| project.roots.clone())
+            .unwrap_or_default()
     }
 
     pub fn select(window: &mut Window, cx: &mut App) {
@@ -88,8 +105,10 @@ impl Projects {
     pub fn fetch_all(cx: &mut App) {
         let mut seen = HashSet::new();
         for project in cx.global::<Self>().open.clone() {
-            if seen.insert(project.workbench.read(cx).common_dir.clone()) {
-                project.update(cx, |repo, w, cx| repo.fetch_remotes(w, cx));
+            for view in &project.roots {
+                if seen.insert(view.read(cx).common_dir.clone()) {
+                    project.update(view, cx, |repo, w, cx| repo.fetch_remotes(w, cx));
+                }
             }
         }
     }
@@ -98,11 +117,12 @@ impl Projects {
 impl Project {
     pub fn update(
         &self,
+        view: &Entity<Workbench>,
         cx: &mut App,
         action: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
         let handle = self.window;
-        let view = self.workbench.downgrade();
+        let view = view.downgrade();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |repo, cx| action(repo, window, cx));
@@ -111,26 +131,84 @@ impl Project {
     }
 }
 
-pub(super) fn initial_size(workbench: bool) -> Size<Pixels> {
+fn initial_size(workbench: bool) -> Size<Pixels> {
     if workbench {
         size(px(1520.), px(910.))
     } else {
-        size(px(800.), px(650.))
+        size(px(824.), px(650.))
+    }
+}
+
+fn page_bounds(
+    visible: Bounds<Pixels>,
+    workbench: bool,
+    saved: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    let Some(mut bounds) = saved else {
+        let size = initial_size(workbench).min(&visible.size);
+        return Bounds::centered_at(visible.center(), size);
+    };
+    bounds.size = bounds.size.min(&visible.size);
+    let last_origin = visible.bottom_right() - Point::from(bounds.size);
+    bounds.origin = bounds.origin.clamp(&visible.origin, &last_origin);
+    bounds
+}
+
+pub(super) fn restore_page(
+    window: &mut Window,
+    cx: &App,
+    workbench: bool,
+    saved: Option<Bounds<Pixels>>,
+) {
+    let Some(display) = window.display(cx).or_else(|| cx.primary_display()) else {
+        return;
+    };
+    let target = page_bounds(display.visible_bounds(), workbench, saved);
+
+    #[cfg(target_os = "macos")]
+    {
+        let view = crate::ui::macos::native_view(window);
+        let native = view.window().expect("attached GPUI view");
+        let current = window.bounds();
+        let mut frame = native.frame();
+        // GPUI measures from the screen's top left, AppKit from the bottom left.
+        frame.origin.x += f64::from(target.left() - current.left());
+        frame.origin.y += f64::from(current.bottom() - target.bottom());
+        frame.size.width = f64::from(target.size.width);
+        frame.size.height = f64::from(target.size.height);
+        // AppKit delivers resize callbacks synchronously. Finish this GPUI update first.
+        cx.foreground_executor()
+            .spawn(async move {
+                native.setFrame_display(frame, true);
+            })
+            .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    window.resize(target.size);
+}
+
+pub(super) fn traffic_lights(workbench: bool) -> Point<Pixels> {
+    if workbench {
+        point(px(13.), px(12.))
+    } else {
+        point(px(9.), px(9.))
     }
 }
 
 pub(super) fn options(workbench: bool, focus: bool, check: bool, cx: &App) -> WindowOptions {
     let show = !check && !crate::driver_mode();
     let dimensions = initial_size(workbench);
+    let display_id = cx.active_display().map(|display| display.id());
     WindowOptions {
         show,
         focus: show && focus,
+        display_id,
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None, dimensions, cx,
+            display_id, dimensions, cx,
         ))),
         window_min_size: Some(size(px(760.), px(480.))),
         titlebar: Some(TitlebarOptions {
-            traffic_light_position: Some(point(px(9.), px(13.))),
+            traffic_light_position: Some(traffic_lights(workbench)),
             ..TitleBar::title_bar_options()
         }),
         ..TitleBar::window_options()
@@ -187,11 +265,25 @@ pub(super) fn init(cx: &mut App) {
         if projects.launcher.is_some_and(|w| w.window_id() == id) {
             projects.launcher = None;
         }
-        if cx.windows().is_empty() {
+        shortcuts::menus(cx);
+        let remaining = cx.windows();
+        if remaining.is_empty()
+            || (remaining.len() == 1
+                && cx.global::<Settings>().preview_window() == remaining.first().copied())
+        {
             cx.quit();
         }
     })
     .detach();
+    App::on_action(cx, |_: &shortcuts::Hide, cx| cx.hide());
+    App::on_action(cx, |_: &shortcuts::HideOthers, cx| cx.hide_other_apps());
+    App::on_action(cx, |_: &shortcuts::ShowAll, cx| cx.unhide_other_apps());
+    App::on_action(cx, |_: &shortcuts::CheckReleases, cx| {
+        cx.open_url("https://github.com/YangsonHung/bushlark/releases")
+    });
+    App::on_action(cx, |_: &shortcuts::ReportIssue, cx| {
+        cx.open_url("https://github.com/YangsonHung/bushlark/issues/new")
+    });
     App::on_action(cx, |_: &Quit, cx| {
         cx.defer(|cx| {
             let projects = cx.global::<Projects>();
@@ -214,4 +306,26 @@ pub(super) fn init(cx: &mut App) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{initial_size, page_bounds};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn page_switch_centers_first_open_and_keeps_restored_frames_visible() {
+        let display = Bounds::new(point(px(0.), px(39.)), size(px(1710.), px(1019.)));
+        let first = page_bounds(display, true, None);
+        assert_eq!(first.center(), display.center());
+        assert_eq!(first.size, initial_size(true));
+
+        let moved = Bounds::new(point(px(180.), px(230.)), size(px(1280.), px(730.)));
+        assert_eq!(page_bounds(display, true, Some(moved)), moved);
+        let small = Bounds::new(point(px(60.), px(30.)), size(px(1200.), px(800.)));
+        assert_eq!(page_bounds(small, true, None), small);
+        let fitted = page_bounds(small, true, Some(moved));
+        assert_eq!(fitted.size, size(px(1200.), px(730.)));
+        assert_eq!(fitted.bottom_right(), small.bottom_right());
+    }
 }

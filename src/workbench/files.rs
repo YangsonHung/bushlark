@@ -1,6 +1,7 @@
 mod browser;
+mod toolbar;
 
-pub(super) use browser::Files;
+pub(super) use browser::{Files, PathAction};
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -15,6 +16,7 @@ use super::{
 };
 use crate::settings::{language, prefs};
 use crate::ui::form::Form;
+use crate::workspace::Projects;
 use browser::FileAction;
 
 pub(super) fn picture_format(path: &std::path::Path) -> Option<ImageFormat> {
@@ -31,6 +33,43 @@ pub(super) fn picture_format(path: &std::path::Path) -> Option<ImageFormat> {
 }
 
 impl Workbench {
+    pub(super) fn new_entry(&self, directory: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        let owner = cx.weak_entity();
+        let title = if directory {
+            tr("New Directory…", "新建目录…")
+        } else {
+            tr("New File…", "新建文件…")
+        };
+        Form::new(title, tr("Create", "创建"))
+            .note(self.session.root().display().to_string())
+            .field(tr("Path in repository", "仓库内路径"), "")
+            .open(w, cx, move |values, w, cx| {
+                let name = values.fields.into_iter().next().unwrap();
+                if name.is_empty() {
+                    return false;
+                }
+                let _ = owner.update(cx, |this, cx| {
+                    this.write_then(
+                        title,
+                        w,
+                        cx,
+                        move |repo| {
+                            repo.create_project_entry(&name, directory)?;
+                            Ok(PathBuf::from(name))
+                        },
+                        move |this, path, w, cx| {
+                            this.browse_files(None, w, cx);
+                            if !directory {
+                                this.open_path(path, None, w, cx);
+                            }
+                        },
+                    );
+                });
+                true
+            });
+    }
+
     pub(super) fn browse_files(
         &mut self,
         revision: Option<String>,
@@ -43,6 +82,7 @@ impl Workbench {
     }
 
     pub(super) fn show_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.set_project_removed(false, w, cx);
         self.show_tool(super::Tool::Project, w, cx);
         self.read_files(w, cx);
         self.files.focus_handle(cx).focus(w, cx);
@@ -52,16 +92,58 @@ impl Workbench {
     pub(super) fn read_files(&self, w: &mut Window, cx: &mut Context<Self>) {
         let revision = self.files.read(cx).revision.clone();
         let current = revision.clone();
+        let module_history = revision.is_some() && self.session.root() != self.project_root;
         self.query(
             w,
             cx,
-            move |s| s.repository_files(revision.as_deref()),
-            move |this, paths, _, cx| {
-                this.files.update(cx, |view, cx| {
-                    if view.revision == current {
-                        view.load(paths, cx);
+            move |s| {
+                let paths = s.repository_files(revision.as_deref())?;
+                let directories = if revision.is_none() {
+                    s.project_directories()?
+                } else {
+                    Vec::new()
+                };
+                let working_files = if module_history {
+                    Some(s.repository_files(None)?)
+                } else {
+                    None
+                };
+                Ok((paths, directories, working_files))
+            },
+            move |this, (paths, directories, working_files), _, cx| {
+                if this.files.read(cx).revision != current {
+                    return;
+                }
+                let displayed = this
+                    .files
+                    .update(cx, |view, cx| view.load(paths, directories, cx));
+                let root = this.session.root();
+                if root == this.project_root {
+                    return;
+                }
+                // The parent always shows the checked-out files, even while the
+                // submodule's own browser is inspecting a historical revision.
+                let Some(files) = working_files.map(Into::into).or(displayed) else {
+                    return;
+                };
+                for owner in Projects::roots(cx) {
+                    if owner.entity_id() == cx.entity_id() {
+                        continue;
                     }
-                });
+                    let parent = owner.read(cx);
+                    if let Some(module) = parent
+                        .modules
+                        .iter()
+                        .find(|m| parent.session.root().join(&m.path) == root)
+                    {
+                        let path = module.path.clone();
+                        parent
+                            .files
+                            .clone()
+                            .update(cx, |view, cx| view.set_module_files(path, files, cx));
+                        break;
+                    }
+                }
             },
         );
     }
@@ -75,34 +157,61 @@ impl Workbench {
     ) {
         let revision = files.read(cx).revision.clone();
         match event {
-            FileAction::Hide => self.hide_tool(super::Tool::Project, w, cx),
-            FileAction::Locate => {
-                if let Some((path, _)) = self.selected_path(cx)
-                    && self
-                        .files
-                        .update(cx, |files, cx| files.reveal(&path, w, cx))
-                {
-                    return;
-                }
-                let tr = language(cx);
-                w.push_notification(
-                    Notification::info(tr(
-                        "No matching file in this tree.",
-                        "当前文件树中没有对应文件。",
-                    )),
-                    cx,
-                );
+            FileAction::File(action, path) => {
+                self.project_file_action(*action, path.clone(), revision, w, cx)
             }
-            FileAction::Open(path) => self.open_path(path.clone(), revision, w, cx),
-            FileAction::History(path) => {
+            FileAction::UpdateModule(path) => {
+                if let Some(module) = self.modules.iter().find(|m| &m.path == path) {
+                    self.update_module(module.clone(), w, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn project_file_action(
+        &mut self,
+        action: PathAction,
+        path: PathBuf,
+        revision: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if revision.is_none()
+            && let Some(module) = self
+                .modules
+                .iter()
+                .find(|m| path.starts_with(&m.path) && path != std::path::Path::new(&m.path))
+        {
+            let root = self.session.root().join(&module.path);
+            let relative = path.strip_prefix(&module.path).unwrap().to_owned();
+            if let Some(child) = Projects::roots(cx).iter().find(|view| {
+                view.entity_id() != cx.entity_id() && view.read(cx).session.root() == root
+            }) {
+                child.update(cx, |_, cx| {
+                    cx.emit(super::WorkbenchEvent::Activate);
+                    cx.defer_in(w, move |repo, w, cx| {
+                        if repo.active {
+                            repo.project_file_action(action, relative, None, w, cx);
+                        }
+                    });
+                });
+            }
+            return;
+        }
+        match action {
+            PathAction::Open => self.open_path(path, revision, w, cx),
+            PathAction::History => {
                 self.log.scope = revision.as_ref().map(|oid| format!("revision:{oid}"));
                 self.log.filters.all_branches = false;
-                self.file_history(path.clone(), w, cx);
+                self.file_history(path.to_string_lossy().into_owned(), w, cx);
             }
-            FileAction::Blame(path) => self.annotate(path.clone(), revision, w, cx),
-            FileAction::Worktree => self.browse_files(None, w, cx),
-            FileAction::Compare(path) => self.compare_file(path.clone(), revision, w, cx),
-            FileAction::Clipboard(path) => {
+            PathAction::Blame => {
+                self.annotate(path.to_string_lossy().into_owned(), revision, w, cx)
+            }
+            PathAction::Compare => {
+                self.compare_file(path.to_string_lossy().into_owned(), revision, w, cx)
+            }
+            PathAction::Clipboard => {
                 let tr = language(cx);
                 let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
                     w.push_notification(
@@ -140,6 +249,18 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let name = path.to_string_lossy().to_string();
+        if revision.is_none()
+            && let Some(module) = self.modules.iter().find(|m| m.path == name)
+        {
+            if module.current_oid.is_some() {
+                cx.emit(super::WorkbenchEvent::SelectRoot(
+                    self.session.root().join(&path),
+                ));
+            } else {
+                self.update_module(module.clone(), w, cx);
+            }
+            return;
+        }
         if let Some(format) = picture_format(&path) {
             let source = revision.clone();
             self.query(
@@ -163,6 +284,7 @@ impl Workbench {
                 },
             );
         } else if let Some(oid) = revision {
+            let tr = language(cx);
             let file = FileRevision {
                 path: name,
                 oid: oid.clone(),
@@ -175,7 +297,15 @@ impl Workbench {
                     String::from_utf8(bytes)
                         .ok()
                         .filter(|s| !s.contains('\0'))
-                        .ok_or_else(|| CommandError::new("not_text", "此版本不是 UTF-8 文本。"))
+                        .ok_or_else(|| {
+                            CommandError::new(
+                                "not_text",
+                                tr(
+                                    "This revision is not UTF-8 text.",
+                                    "此版本不是 UTF-8 文本。",
+                                ),
+                            )
+                        })
                 },
                 move |this, text, w, cx| {
                     let ext = file.path.rsplit('.').next().unwrap_or("").to_string();

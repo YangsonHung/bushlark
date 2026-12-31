@@ -1,5 +1,5 @@
 use crate::git::run;
-use crate::{CommandError, WorktreeSession};
+use crate::{CommandError, GitRunner, WorktreeSession};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitIdentity {
@@ -56,6 +56,36 @@ impl GitIdentity {
         }
         Ok(())
     }
+}
+
+// Resolve in the queried worktree so includes, per-repository identities and
+// Git's author environment all agree with the next commit.
+pub(crate) fn author_pattern(
+    git: &dyn GitRunner,
+    root: &std::path::Path,
+    regex: bool,
+) -> Result<String, CommandError> {
+    let output = run(git, Some(root), &["var", "GIT_AUTHOR_IDENT"])?;
+    let missing = || CommandError::new("missing_author", "请先配置当前仓库的 Git 作者身份。");
+    if !output.status.success() {
+        return Err(missing());
+    }
+    let ident = String::from_utf8_lossy(&output.stdout);
+    let (_, rest) = ident.rsplit_once('<').ok_or_else(missing)?;
+    let (email, _) = rest
+        .split_once('>')
+        .filter(|(email, _)| !email.is_empty())
+        .ok_or_else(missing)?;
+    // Git applies the message's regular-expression mode to --author too.
+    let mut pattern = String::from("<");
+    for ch in email.chars() {
+        if regex && r"\.^$|?*+()[]{}".contains(ch) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('>');
+    Ok(pattern)
 }
 
 impl WorktreeSession {

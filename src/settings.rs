@@ -1,6 +1,10 @@
+mod locale;
 mod panel;
+mod project;
 
-pub use panel::show;
+pub use locale::{Locale, Translate};
+pub(crate) use panel::{Page, show};
+pub use project::ProjectState;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +31,30 @@ pub enum BlameName {
     First,
     Last,
     Initials,
+}
+
+impl BlameColor {
+    pub fn options(tr: Translate) -> [(&'static str, Self); 3] {
+        [
+            (
+                tr("Color by revision order", "按提交顺序着色"),
+                Self::Revision,
+            ),
+            (tr("Color by author", "按作者着色"), Self::Author),
+            (tr("Hide colors", "隐藏颜色"), Self::Off),
+        ]
+    }
+}
+
+impl BlameName {
+    pub fn options(tr: Translate) -> [(&'static str, Self); 4] {
+        [
+            (tr("Full name", "全名"), Self::Full),
+            (tr("First name", "名"), Self::First),
+            (tr("Last name", "姓"), Self::Last),
+            (tr("Initials", "姓名首字母"), Self::Initials),
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -56,11 +84,26 @@ pub struct ColorOverrides {
     pub removed: Option<u32>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenProject {
+    #[default]
+    Ask,
+    NewWindow,
+    ThisWindow,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
-    pub chinese: bool,
+    #[serde(alias = "chinese", deserialize_with = "locale::read_locale")]
+    pub locale: Locale,
+    pub keymap: crate::shortcuts::Preset,
+    pub open_project: OpenProject,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_page: Option<panel::Page>,
     pub theme: Appearance,
+    pub solid_window: bool,
     dark_colors: ColorOverrides,
     light_colors: ColorOverrides,
     pub fonts: [String; 6],
@@ -76,6 +119,10 @@ pub struct Preferences {
     pub mix_untracked: bool,
     pub preview_diff: bool,
     pub flat_files: bool,
+    pub open_files_on_single_click: bool,
+    pub hide_project_root_path: bool,
+    pub hide_project_file_icons: bool,
+    pub sort_project_by_type: bool,
     pub hide_hash: bool,
     pub hide_author: bool,
     pub hide_date: bool,
@@ -105,16 +152,26 @@ pub struct Recent {
     pub branch: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogAuthor {
+    Me,
+    Pattern(String),
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RepositoryPrefs {
-    pub rail: crate::workbench::rail::RailLayout,
-    pub bookmarks: BTreeSet<String>,
-    pub favorites: BTreeSet<String>,
+    #[serde(flatten)]
+    pub project: ProjectState,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub project_pending: bool,
     pub lists: BTreeMap<String, BTreeSet<String>>,
     pub active_list: Option<String>,
     pub default_files: BTreeSet<String>,
     pub messages: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_authors: Vec<LogAuthor>,
 }
 
 impl RepositoryPrefs {
@@ -161,7 +218,7 @@ impl RepositoryPrefs {
 }
 
 struct Preview {
-    window: AnyWindowHandle,
+    window: Option<AnyWindowHandle>,
     draft: Preferences,
 }
 
@@ -189,6 +246,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 impl Settings {
+    pub fn preview_window(&self) -> Option<AnyWindowHandle> {
+        self.preview.as_ref().and_then(|preview| preview.window)
+    }
+
     pub fn update_preferences(&mut self, change: impl Fn(&mut Preferences)) {
         change(&mut self.preferences);
         if let Some(preview) = &mut self.preview {
@@ -255,12 +316,6 @@ pub fn appearance_prefs(cx: &App) -> &Preferences {
         .map_or(&settings.preferences, |preview| &preview.draft)
 }
 
-pub type Translate = fn(&'static str, &'static str) -> &'static str;
-
 pub fn language(cx: &App) -> Translate {
-    if appearance_prefs(cx).chinese {
-        |_, chinese| chinese
-    } else {
-        |english, _| english
-    }
+    appearance_prefs(cx).locale.translator()
 }

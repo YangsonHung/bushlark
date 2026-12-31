@@ -26,7 +26,7 @@ pub(super) struct TerminalTabs {
 impl Workbench {
     pub(super) fn tool_visible(&self, tool: Tool, window: &Window) -> bool {
         self.rail.active(Slot::Bottom) == Some(tool)
-            || (self.has_side(window) && self.side_tools(window).contains(&Some(tool)))
+            || (self.has_side(window) && self.rail.side_tools(window).contains(&Some(tool)))
     }
 
     pub(super) fn rail_changed(&mut self, cx: &mut Context<Self>) {
@@ -114,9 +114,37 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| Terminal::new(self.session.root(), shell, w, cx));
+        self.start_terminal(shell, None, w, cx);
+    }
+
+    fn start_terminal(
+        &mut self,
+        shell: Option<&str>,
+        command: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| Terminal::new(self.session.root(), shell, command, w, cx));
         self.terminals.tabs.push(view);
         self.select_terminal(self.terminals.tabs.len() - 1, w, cx);
+    }
+
+    pub(super) fn run_command(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        let owner = cx.weak_entity();
+        Form::new(tr("Run Command…", "运行命令…"), tr("Run", "运行"))
+            .note(self.session.root().display().to_string())
+            .field(tr("Command", "命令"), "")
+            .open(w, cx, move |values, w, cx| {
+                let command = values.fields.into_iter().next().unwrap();
+                if command.is_empty() {
+                    return false;
+                }
+                let _ = owner.update(cx, |this, cx| {
+                    this.start_terminal(None, Some(command), w, cx)
+                });
+                true
+            });
     }
 
     fn select_terminal(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -126,7 +154,9 @@ impl Workbench {
     }
 
     pub(super) fn close_focused_terminal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.request_close_terminal(self.terminals.active, w, cx);
+        if !self.terminals.tabs.is_empty() {
+            self.request_close_terminal(self.terminals.active, w, cx);
+        }
     }
 
     fn request_close_terminal(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {

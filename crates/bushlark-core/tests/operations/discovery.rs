@@ -95,6 +95,7 @@ fn recursive_clone_and_selected_submodule_update_preserve_literal_paths() {
     let modules = flat_session.submodules().unwrap();
     assert_eq!(modules.len(), 2);
     assert!(modules.iter().all(|entry| entry.current_oid.is_none()));
+    assert!(flat_session.open_submodule(&modules[0]).is_err());
     let copy = fixture.0.join("copy");
     clone_with_options(
         &SystemGit,
@@ -113,12 +114,52 @@ fn recursive_clone_and_selected_submodule_update_preserve_literal_paths() {
     );
     let modules = session.submodules().unwrap();
     assert_eq!(modules.len(), 2);
+    let (opened, _) = session.open_submodule(&modules[0]).unwrap();
+    assert_eq!(opened.root(), copy.join("modules/*"));
+    git(
+        &copy.join("modules/*"),
+        &["remote", "set-url", "origin", "stale"],
+    );
+    git(
+        &copy.join("modules/other"),
+        &["remote", "set-url", "origin", "keep"],
+    );
+    session
+        .perform_operation(bushlark_core::RepositoryOperation::SyncSubmodule(
+            modules[0].clone(),
+        ))
+        .unwrap();
+    assert_eq!(
+        git(&copy.join("modules/*"), &["remote", "get-url", "origin"]).trim(),
+        child_url.to_str().unwrap()
+    );
+    assert_eq!(
+        git(
+            &copy.join("modules/other"),
+            &["remote", "get-url", "origin"]
+        ),
+        "keep\n"
+    );
     assert!(
         modules
             .iter()
             .all(|entry| entry.current_oid.as_ref() == Some(&entry.expected_oid))
     );
     git(&copy, &["submodule", "deinit", "--all"]);
+    assert_eq!(opened.read_status().unwrap_err().code, "stale_worktree");
+    assert_eq!(
+        opened
+            .perform_operation(bushlark_core::RepositoryOperation::CreateBranch {
+                name: "only-in-child".into(),
+                start: None,
+                switch: false,
+            })
+            .unwrap_err()
+            .code,
+        "stale_worktree"
+    );
+    assert!(git(&copy, &["branch", "--list", "only-in-child"]).is_empty());
+    opened.close();
     git(&copy, &["config", "submodule.first.update", "!false"]);
     let selected = session.submodules().unwrap().remove(0);
     assert_eq!(selected.path, "modules/*");
@@ -131,6 +172,29 @@ fn recursive_clone_and_selected_submodule_update_preserve_literal_paths() {
     assert_eq!(
         session.update_submodule(&selected).unwrap_err().code,
         "stale_selection"
+    );
+    fs::create_dir(copy.join("vendor")).unwrap();
+    fs::write(copy.join("vendor/local"), "private").unwrap();
+    for url in [
+        "https://user:secret@example.invalid/repo",
+        "http://token@example.invalid/repo",
+    ] {
+        let result = session.perform_operation(bushlark_core::RepositoryOperation::AddSubmodule {
+            url: url.into(),
+            path: "vendor/private".into(),
+        });
+        assert_eq!(result.unwrap_err().code, "invalid_request");
+    }
+    assert!(git(&copy, &["diff", "--cached", "--name-only"]).is_empty());
+    session
+        .perform_operation(bushlark_core::RepositoryOperation::AddSubmodule {
+            url: child_url.to_string_lossy().into_owned(),
+            path: "vendor/*".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        git(&copy, &["diff", "--cached", "--name-only"]),
+        ".gitmodules\nvendor/*\n"
     );
 }
 

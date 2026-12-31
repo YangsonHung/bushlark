@@ -34,6 +34,7 @@ use crate::ui::{
 
 #[derive(Default)]
 pub(super) struct LogTab {
+    project_log: bool,
     filters: HistoryFilters,
     scope: Option<String>,
     bookmarks_only: bool,
@@ -168,11 +169,12 @@ impl Workbench {
         self.show_log(w, cx);
     }
 
-    fn activate_log(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_log(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.active_log == index {
             return;
         }
         self.log_tabs[self.active_log] = LogTab {
+            project_log: self.project_log,
             filters: std::mem::take(&mut self.log.filters),
             scope: self.log.scope.take(),
             bookmarks_only: self.log.bookmarks_only,
@@ -185,6 +187,7 @@ impl Workbench {
         };
         self.active_log = index;
         let next = std::mem::take(&mut self.log_tabs[index]);
+        self.project_log = next.project_log;
         self.log.filters = next.filters;
         self.log.scope = next.scope.filter(|id| {
             id.starts_with("revision:") || self.data.references.iter().any(|r| r.id == *id)
@@ -301,6 +304,11 @@ impl Workbench {
                 let active = current && self.active_tab.is_none();
                 let scope = if current {
                     self.scope_name(cx)
+                } else if tab.project_log
+                    && tab.filters.path.is_none()
+                    && crate::workspace::Projects::roots(cx).len() > 1
+                {
+                    tr("All Repositories", "全部仓库").to_owned()
                 } else {
                     self.log_title(tab.scope.as_deref(), tab.filters.all_branches, cx)
                 };
@@ -1233,7 +1241,32 @@ impl Workbench {
     }
 
     pub(super) fn save_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(Document::Edit { file, editor }) = self.active_tab.map(|i| &self.tabs[i]) else {
+        if let Some(Document::Edit { editor, .. }) = self.active_tab.map(|i| &self.tabs[i]) {
+            self.save_editors(vec![editor.entity_id()], w, cx);
+        }
+    }
+
+    pub(super) fn save_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let editors = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Document::Edit { editor, .. } if tab.needs_confirmation(cx) => {
+                    Some(editor.entity_id())
+                }
+                _ => None,
+            })
+            .collect();
+        self.save_editors(editors, w, cx);
+    }
+
+    fn save_editors(&mut self, mut editors: Vec<EntityId>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((file, editor)) = std::iter::from_fn(|| editors.pop()).find_map(|id| {
+            self.tabs.iter().find_map(|tab| match tab {
+                Document::Edit { file, editor } if editor.entity_id() == id => Some((file, editor)),
+                _ => None,
+            })
+        }) else {
             return;
         };
         let mut text = editor.read(cx).value().to_string();
@@ -1250,7 +1283,7 @@ impl Workbench {
                 s.save_working_copy(&file, &text)?;
                 Ok(text)
             },
-            move |this, text, _, cx| {
+            move |this, text, w, cx| {
                 if let Some(Document::Edit { file, .. }) = this
                     .tabs
                     .iter_mut()
@@ -1258,6 +1291,7 @@ impl Workbench {
                 {
                     file.text = text;
                 }
+                this.save_editors(editors, w, cx);
                 cx.notify();
             },
         );

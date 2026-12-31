@@ -1,18 +1,56 @@
-use gpui_kit::component::input;
-use gpui_kit::{App, KeyBinding, Menu, MenuItem, NoAction, OsAction, actions};
+mod menus;
+mod preset;
 
-use crate::settings::{Translate, language};
+pub use menus::{git_actions, menu_items, menus};
+
+pub use preset::Preset;
+
+use gpui_kit::{Action, App, Global, KeyBinding, actions};
+
+use crate::settings::prefs;
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = bushlark, no_json)]
+pub struct OpenRecent(pub std::path::PathBuf);
 
 actions!(
     bushlark,
     [
+        About,
+        Hide,
+        HideOthers,
+        ShowAll,
         Quit,
+        RevealProject,
+        RevealProjectSettings,
+        OpenGuide,
+        ReportIssue,
+        CheckReleases,
+        Minimize,
+        Zoom,
+        FullScreen,
+        NextProject,
+        PreviousProject,
+        GoToRevision,
+        NewLogTab,
+        ToggleDetails,
+        ShowSubmodules,
+        AddSubmodule,
+        RunCommand,
+        CloseTerminal,
+        CopyPath,
+        SaveAll,
         Open,
         CloneRepo,
         NewRepo,
+        NewFile,
+        NewDirectory,
         CloseTab,
         CloseRepo,
         ShowSettings,
+        ShowKeymap,
+        ToggleSidebar,
+        ToggleWrap,
         ShowLauncher,
         Refresh,
         ShowLog,
@@ -69,151 +107,39 @@ actions!(
     ]
 );
 
+// GPUI Kit installs editing, dialog and menu shortcuts before Bushlark starts.
+struct ComponentBindings(Vec<KeyBinding>);
+
+impl Global for ComponentBindings {}
+
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-o", Open, None),
-        KeyBinding::new("cmd-s", SaveFile, Some("Workbench")),
-        KeyBinding::new("cmd-f", SearchHistory, Some("Comparison")),
-        KeyBinding::new("cmd-n", NewRepo, None),
-        KeyBinding::new("cmd-,", ShowSettings, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-w", CloseRepo, None),
-        KeyBinding::new("cmd-r", Refresh, None),
-        KeyBinding::new("cmd-9", ShowLog, None),
-        KeyBinding::new("cmd-0", ShowChanges, None),
-        KeyBinding::new("cmd-1", BrowseFiles, Some("Workbench")),
-        KeyBinding::new("alt-f12", ShowTerminal, Some("Workbench")),
-        KeyBinding::new("cmd-t", NewTerminal, Some("Terminal")),
-        KeyBinding::new("tab", NoAction, Some("Terminal")),
-        KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
-        KeyBinding::new("cmd-2", ShowBookmarks, Some("Workbench")),
-        KeyBinding::new("cmd-3", ShowOperations, Some("Workbench")),
-        KeyBinding::new("cmd-f", SearchHistory, Some("Workbench")),
-        KeyBinding::new("cmd-l", FocusLogSearch, Some("Workbench")),
-        KeyBinding::new("cmd-k", FocusMessage, Some("Workbench")),
-        KeyBinding::new("ctrl-m", MessageHistory, Some("Workbench && !Terminal")),
-        KeyBinding::new("cmd-shift-m", MoveToList, Some("ChangedFiles")),
-        KeyBinding::new("cmd-alt-a", AddFile, Some("ChangedFiles")),
-        KeyBinding::new("cmd-alt-z", Rollback, Some("ChangedFiles")),
-        KeyBinding::new("cmd-enter", Commit, Some("CommitMessage")),
-        KeyBinding::new("cmd-alt-enter", CommitPush, Some("CommitMessage")),
-        KeyBinding::new("cmd-alt-k", CommitPush, Some("Workbench")),
-        KeyBinding::new("cmd-shift-k", OpenPush, Some("Workbench")),
-        KeyBinding::new("cmd-t", OpenPull, Some("Workbench && !Terminal")),
-        KeyBinding::new("cmd-alt-n", NewBranch, Some("Workbench")),
-        KeyBinding::new("cmd-d", OpenDiff, Some("Workbench")),
-        KeyBinding::new("ctrl-v", ShowOperations, Some("Workbench && !Terminal")),
-        KeyBinding::new("ctrl-alt-m", ToggleAmend, Some("Workbench && !Terminal")),
-        KeyBinding::new("f7", NextChange, Some("Comparison")),
-        KeyBinding::new("shift-f7", PreviousChange, Some("Comparison")),
-        KeyBinding::new("ctrl-shift-right", NextFile, Some("Workbench && !Terminal")),
-        KeyBinding::new(
-            "ctrl-shift-left",
-            PreviousFile,
-            Some("Workbench && !Terminal"),
-        ),
-        KeyBinding::new("ctrl-shift-right", NextFile, Some("Comparison")),
-        KeyBinding::new("ctrl-shift-left", PreviousFile, Some("Comparison")),
-        KeyBinding::new("f2", EditMessage, Some("GitLog")),
-        KeyBinding::new("cmd-alt-shift-c", CopyHash, Some("Workbench")),
-    ]);
+    let components = cx.key_bindings().borrow().bindings().cloned().collect();
+    cx.set_global(ComponentBindings(components));
+    cx.bind_keys(prefs(cx).keymap.bindings());
     menus(cx);
 }
 
-pub fn menus(cx: &App) {
-    let tr = language(cx);
-    let item = MenuItem::separator;
-    cx.set_menus([
-        Menu::new("Bushlark").items([
-            MenuItem::action(tr("Settings…", "设置…"), ShowSettings),
-            item(),
-            MenuItem::action(tr("Quit Bushlark", "退出 Bushlark"), Quit),
-        ]),
-        Menu::new(tr("File", "文件")).items([
-            MenuItem::action(tr("Open Repository…", "打开仓库…"), Open),
-            MenuItem::action(tr("New Repository…", "新建仓库…"), NewRepo),
-            MenuItem::action(tr("Clone Repository…", "克隆仓库…"), CloneRepo),
-            MenuItem::action(tr("Recent Repositories", "最近仓库"), ShowLauncher),
-            item(),
-            MenuItem::action(tr("Close Tab", "关闭标签页"), CloseTab),
-            MenuItem::action(tr("Close Repository", "关闭仓库"), CloseRepo),
-        ]),
-        Menu::new(tr("Edit", "编辑")).items([
-            MenuItem::os_action(tr("Undo", "撤销"), input::Undo, OsAction::Undo),
-            MenuItem::os_action(tr("Redo", "重做"), input::Redo, OsAction::Redo),
-            item(),
-            MenuItem::os_action(tr("Cut", "剪切"), input::Cut, OsAction::Cut),
-            MenuItem::os_action(tr("Copy", "复制"), input::Copy, OsAction::Copy),
-            MenuItem::os_action(tr("Paste", "粘贴"), input::Paste, OsAction::Paste),
-            MenuItem::os_action(
-                tr("Select All", "全选"),
-                input::SelectAll,
-                OsAction::SelectAll,
-            ),
-        ]),
-        Menu::new("Git").items(git_actions(tr).into_iter().chain([
-            item(),
-            MenuItem::action(tr("Git Operations…", "Git 操作…"), ShowOperations),
-        ])),
-        Menu::new(tr("View", "视图")).items([
-            MenuItem::action(tr("Refresh", "刷新"), Refresh),
-            MenuItem::action(tr("Log", "提交记录"), ShowLog),
-            MenuItem::action(tr("Files", "文件"), BrowseFiles),
-            MenuItem::action(tr("Changes", "变更"), ShowChanges),
-            MenuItem::action(tr("Stashes", "贮藏"), ShowStash),
-            MenuItem::action(tr("Shelf", "搁置"), ShowShelves),
-            MenuItem::action(tr("Worktrees", "工作树"), ShowWorktrees),
-            MenuItem::action(tr("Terminal", "终端"), ShowTerminal),
-            MenuItem::action(tr("Git Console", "Git 控制台"), ShowConsole),
-            MenuItem::action(tr("Bookmarks", "书签"), ShowBookmarks),
-            item(),
-            MenuItem::action(tr("Find in Log", "查找提交"), FocusLogSearch),
-            MenuItem::action(tr("All Changes", "所有变更"), CompareAll),
-            MenuItem::action(
-                tr("Compare Files or Directories…", "比较文件或目录…"),
-                ComparePaths,
-            ),
-            MenuItem::action(tr("Show Diff", "显示差异"), OpenDiff),
-            MenuItem::action(tr("Next Change", "下一处更改"), NextChange),
-            MenuItem::action(tr("Previous Change", "上一处更改"), PreviousChange),
-            MenuItem::action(tr("Annotate", "逐行注释"), ShowBlame),
-            MenuItem::action(tr("File History", "文件历史"), ShowHistory),
-        ]),
-    ]);
+pub fn apply_preset(cx: &mut App) {
+    let components = cx.global::<ComponentBindings>().0.clone();
+    cx.clear_key_bindings();
+    cx.bind_keys(components.into_iter().chain(prefs(cx).keymap.bindings()));
+    menus(cx);
 }
 
-pub fn git_actions(tr: Translate) -> Vec<MenuItem> {
-    vec![
-        MenuItem::action(tr("Commit…", "提交…"), FocusMessage),
-        MenuItem::action(tr("Commit Message History", "提交说明历史"), MessageHistory),
-        MenuItem::action(tr("Commit and Push…", "提交并推送…"), CommitPush),
-        MenuItem::action(tr("Push…", "推送…"), OpenPush),
-        MenuItem::action(tr("Pull…", "拉取…"), OpenPull),
-        MenuItem::action(tr("Fetch", "获取"), Fetch),
-        MenuItem::action(
-            tr("Fetch All Open Repositories", "获取所有已打开仓库"),
-            FetchAll,
-        ),
-        MenuItem::separator(),
-        MenuItem::action(tr("Branches", "分支"), ShowBranches),
-        MenuItem::action(tr("New Branch…", "新建分支…"), NewBranch),
-        MenuItem::action(tr("New Tag…", "新建标签…"), NewTag),
-        MenuItem::action(tr("Check Out Revision…", "签出提交…"), CheckoutRevision),
-        MenuItem::action(tr("Merge…", "合并…"), OpenMerge),
-        MenuItem::action(tr("Rebase…", "变基…"), OpenRebase),
-        MenuItem::action(tr("Reset HEAD…", "重置 HEAD…"), ShowReset),
-        MenuItem::action(tr("Resolve Conflicts…", "解决冲突…"), ShowConflicts),
-        MenuItem::separator(),
-        MenuItem::action(tr("Stash Changes…", "贮藏更改…"), NewStash),
-        MenuItem::action(tr("Shelve Changes…", "搁置更改…"), NewShelf),
-        MenuItem::action(tr("Apply Patch…", "应用补丁…"), ApplyPatch),
-        MenuItem::action(tr("All Changes", "所有变更"), CompareAll),
-        MenuItem::action(tr("New Worktree…", "新建工作树…"), NewWorktree),
-        MenuItem::action(tr("Manage Remotes…", "管理远程…"), ManageRemotes),
-        MenuItem::action(
-            tr("Repository Identity and Signing…", "仓库身份与签名…"),
-            RepositoryIdentity,
-        ),
-    ]
+pub fn display(binding: &KeyBinding, cx: &App) -> String {
+    binding
+        .keystrokes()
+        .iter()
+        .map(|key| key.display(cx.platform_info().os).to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn hint(title: &str, action: &dyn Action, cx: &App) -> String {
+    let keys = cx.key_bindings();
+    let keys = keys.borrow();
+    match keys.bindings_for_action(action).next() {
+        Some(binding) => format!("{title}  {}", display(binding, cx)),
+        None => title.to_owned(),
+    }
 }

@@ -1,10 +1,8 @@
 use std::{collections::HashSet, ops::Range};
 
 use bushlark_core::ChangedFile;
-use gpui_kit::{component::h_flex, *};
 
 use crate::settings::{Preferences, RepositoryPrefs, Translate};
-use crate::ui::{label, theme::palette};
 use crate::workbench::file_tree::{TreeRow, file_tree};
 
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
@@ -52,6 +50,7 @@ impl Row {
 
 pub struct Group {
     pub layer: Layer,
+    pub root: usize,
     pub list: Option<String>,
     files: Vec<usize>,
 }
@@ -75,6 +74,9 @@ impl Tree {
     ) -> Self {
         let mut tree = Self::default();
         let separate = staging || prefs.group_by_stage || !prefs.mix_untracked;
+        let matches =
+            |file: &ChangedFile| filter.is_empty() || file.path.to_lowercase().contains(filter);
+        let has_changes = files.iter().any(|file| !file.unmerged && matches(file));
         let mut add = |layer: Layer,
                        title: &str,
                        list: Option<&str>,
@@ -82,13 +84,17 @@ impl Tree {
             let indices = files
                 .iter()
                 .enumerate()
-                .filter(|(_, file)| {
-                    selected(file)
-                        && (filter.is_empty() || file.path.to_lowercase().contains(filter))
-                })
+                .filter(|(_, file)| selected(file) && matches(file))
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
-            if indices.is_empty() && (layer != Layer::Checked || !filter.is_empty()) {
+            // An empty list is still a destination, including when a filter
+            // matches only incoming files.
+            let destination = match layer {
+                Layer::Checked => filter.is_empty() || has_changes,
+                Layer::Staged | Layer::Unstaged => staging && has_changes,
+                _ => false,
+            };
+            if indices.is_empty() && !destination {
                 return;
             }
             let group = tree.groups.len();
@@ -160,6 +166,7 @@ impl Tree {
             }
             tree.groups.push(Group {
                 layer,
+                root,
                 list,
                 files: order,
             });
@@ -222,25 +229,4 @@ pub fn has_index(file: &ChangedFile) -> bool {
 
 pub fn has_worktree(file: &ChangedFile) -> bool {
     !file.unmerged && file.worktree_status != '.'
-}
-
-#[derive(Clone)]
-pub struct DraggedFile {
-    pub session: String,
-    pub path: String,
-}
-
-impl Render for DraggedFile {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        h_flex()
-            .bg(p.paper)
-            .text_color(p.ink)
-            .rounded(px(5.))
-            .border_1()
-            .border_color(p.accent)
-            .px_3()
-            .py_1()
-            .child(label(self.path.clone()).max_w(px(300.)))
-    }
 }

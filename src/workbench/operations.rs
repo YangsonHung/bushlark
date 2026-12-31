@@ -14,6 +14,7 @@ use super::{
 };
 use crate::settings::language;
 use crate::ui::form::{Answers, Form};
+use crate::workspace::Projects;
 
 impl Workbench {
     pub(super) fn identity_form(&self, w: &mut Window, cx: &mut Context<Self>) {
@@ -115,6 +116,31 @@ impl Workbench {
         let expected = self.data.status.head.clone();
         form.open(w, cx, move |values, w, cx| {
             let op = operation(values);
+            let removing = match &op {
+                Op::RemoveWorktree { expected }
+                | Op::RemoveWorktreeWithSettings { expected, .. } => {
+                    Some(std::path::Path::new(&expected.path))
+                }
+                _ => None,
+            };
+            if let Some(path) = removing
+                && cx
+                    .global::<Projects>()
+                    .open
+                    .iter()
+                    .flat_map(|p| &p.roots)
+                    .any(|view| view.read(cx).session.root() == path)
+            {
+                let tr = language(cx);
+                w.push_notification(
+                    Notification::warning(tr(
+                        "Close this worktree before removing it.",
+                        "请先关闭要移除的工作树。",
+                    )),
+                    cx,
+                );
+                return true;
+            }
             let head = expected.clone();
             let _ = owner.update(cx, |this, cx| {
                 if this.active {

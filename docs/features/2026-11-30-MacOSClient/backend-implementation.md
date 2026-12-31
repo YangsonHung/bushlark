@@ -20,6 +20,8 @@
 | [diff](../../../crates/bushlark-core/src/diff.rs)、[documents](../../../crates/bushlark-core/src/documents.rs) | 分开提供 HEAD 到索引、索引到工作树的实际补丁，以及可用的完整文本。区块索引始终指向 Git 原始补丁 |
 | [operations](../../../crates/bushlark-core/src/operations.rs) | 读取分支、工作树、远程、上游状态、贮藏和推送预览。远程地址的凭据不显示在界面中 |
 
+日志中的「我」在每个工作树开始查询时通过 `git var GIT_AUTHOR_IDENT` 取得生效的作者邮箱。用尖括号限定完整邮箱，正则模式下转义邮箱中的特殊字符。分页沿用本次查询的条件。
+
 [仓库身份设置](../../../crates/bushlark-core/src/identity.rs)只读写本地 Git 配置中的姓名、邮箱、签名格式、签名密钥标识与签名开关。应用不扫描用户密钥目录。保存前重新读取原值，拒绝覆盖已改变的设置。每个键通过单独的 `git config --local` 命令更新，后续命令失败时报告已经保存的键。
 
 ## 提交和部分暂存
@@ -46,7 +48,8 @@
 - [按文件拆分与移除](../../../crates/bushlark-core/src/integration/rewrite/files.rs)在临时索引中反向应用选中的文件，再正向应用并核对原始树。拆分保留作者信息，以原始对象核对补丁和末端文件树。移除要求没有已跟踪文件的本地修改，经 `git rebase --onto` 重放后续提交。使用 `git commit-tree` 时显式遵循签名配置，跳过常规提交钩子。撤销前检查当前分支、新末端、已发布范围和操作状态。目标路径检查与实际写入均读取原始 Git 对象。对照忽略文件时使用相同的 Unicode 规范化和大小写处理。
 - [conflict](../../../crates/bushlark-core/src/integration/conflict.rs) 读取基准、阶段 2 和阶段 3，确认前重新核对冲突。变基时阶段 2 是上游和已重放内容，阶段 3 是正在重放的提交。选中不存在的一侧意味着删除。符号链接取链接目标字节。子模块按 `160000` 模式写入父仓库索引，跳过嵌套仓库签出。
 - [分支批量更新](../../../crates/bushlark-core/src/operations/branches.rs)按远程获取，跳过无法快进的分支和关联工作树正在使用的分支。拉取先获取再集成。切换或合并保护本地忽略文件。强制推送使用绑定目标版本的显式租约，并保护 main 与 master。[远程删除](../../../crates/bushlark-core/src/operations/refs.rs)将租约绑定到完整对象。附注标签使用标签对象 ID。远程分支通过配置的抓取规则定位，映射不唯一时拒绝删除。推送预览禁用本地替换对象。
-- [discovery](../../../crates/bushlark-core/src/discovery.rs) 处理浅仓库、子模块和嵌套仓库查找。移除工作树时，检查锁、未提交状态、忽略文件、进行中操作和未恢复的搁置记录。
+- [discovery](../../../crates/bushlark-core/src/discovery.rs) 处理浅仓库、子模块和嵌套仓库查找。按索引中模式为 `160000` 的记录发现子模块，验证实际工作树根目录和当前提交后打开独立会话。会话在操作时检查根目录的 `.git`，避免外部取消初始化后 Git 向上查找到父仓库。添加子模块前拒绝在 HTTP 和 HTTPS 地址中嵌入凭据，避免写入并暂存到 `.gitmodules`。同时检查目标目录、`.gitmodules` 修改和进行中的 Git 操作。`git --literal-pathspecs submodule add` 让内部暂存命令按字面路径选择文件。更新与同步也按精确路径执行，操作前复查所选子模块。
+- [项目设置检查](../../../crates/bushlark-core/src/inspect.rs)在打开项目和保存本地配置前检查 Git 索引及忽略规则。用户已从工作区删除受跟踪的 `.bushlark/.gitignore` 时，保留该删除。[移除工作树](../../../crates/bushlark-core/src/operations.rs)检查锁、未提交状态、忽略文件、进行中操作和未恢复的搁置记录。只有确认一起移除本地设置后，才允许目录中仅有内容与应用保存值逐字节一致的 `.gitignore` 和 `workspace.json`。即使 Git 只列出整个忽略目录，也会检查实际内容。
 - [shelf](../../../crates/bushlark-core/src/shelf.rs) 将用户主动搁置的普通文本补丁保存在当前工作树 Git 目录的 `bushlark-shelves/`。恢复时校验原始版本，防止补丁落到另一处相似文本。[按文件恢复](../../../crates/bushlark-core/src/stored.rs)使用 Git 返回的 NUL 分隔文件名，对照补丁边界提取选中内容。按文件应用会保留原记录。历史提交支持正向与反向选择，重命名同时检查原路径和目标路径。
 
 ## 验收方法

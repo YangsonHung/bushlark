@@ -3,18 +3,22 @@ use std::{collections::HashSet, rc::Rc};
 use bushlark_core::ChangeAction;
 use gpui_kit::{
     assets::IconName as Glyph,
+    base::Checkbox,
     component::{
-        Disableable, Sizable, checkbox::Checkbox, h_flex, menu::ContextMenuExt, scroll::Scrollbar,
+        Disableable, ElementExt, Sizable, h_flex, menu::ContextMenuExt, scroll::Scrollbar,
         tooltip::Tooltip, v_flex,
     },
     prelude::FluentBuilder,
     *,
 };
 
-use super::groups::{DraggedFile, Key, Layer, Tree, has_index, has_worktree};
+use super::drag::{ChangeDrag, DragPreview};
+use super::groups::{Key, Layer, Tree, has_index, has_worktree};
 use crate::settings::{Settings, language, prefs};
 use crate::ui::{icon, icons::file_icon, key_label, label, theme::palette, tool};
-use crate::workbench::Workbench;
+use crate::workbench::{Workbench, selection::commit_checkbox};
+
+pub(super) const ROW_HEIGHT: f32 = 24.;
 
 #[derive(Clone, Copy)]
 pub(super) enum Scope {
@@ -41,6 +45,7 @@ pub(in crate::workbench) struct ChangeTreeState {
     lead: Option<Key>,
     anchor: Option<Key>,
     pub(in crate::workbench) preview: Option<EntityId>,
+    pub(super) drag: Option<WeakEntity<DragPreview>>,
 }
 
 impl ChangeTreeState {
@@ -107,19 +112,6 @@ impl ChangeTreeState {
             .iter()
             .any(|&i| self.selected.contains(&tree.rows[i].key))
     }
-
-    fn highlighted(&self, tree: &Tree, mut index: usize) -> bool {
-        loop {
-            let row = &tree.rows[index];
-            if self.selected.contains(&row.key) {
-                return true;
-            }
-            let Some(parent) = row.parent else {
-                return false;
-            };
-            index = parent;
-        }
-    }
 }
 
 impl Workbench {
@@ -176,6 +168,9 @@ impl Workbench {
 
     fn toggle_directory(&mut self, tree: &Tree, index: usize, cx: &mut Context<Self>) {
         let row = &tree.rows[index];
+        if tree.files(row).is_empty() {
+            return;
+        }
         if !self.change_tree.collapsed.remove(&row.key) {
             self.change_tree.collapsed.insert(row.key.clone());
             if let Some(lead) = self.change_tree.lead.as_ref()
@@ -205,6 +200,30 @@ impl Workbench {
             modifiers.shift,
             modifiers.platform || modifiers.control,
         );
+        self.focus_change(tree, index, w, cx);
+        if prefs(cx).preview_diff
+            && self.selected_file.is_some()
+            && self.change_tree.selected.len() == 1
+            && tree.layer(&tree.rows[index]) != Layer::Conflict
+        {
+            self.load_change(true, w, cx);
+        }
+    }
+
+    pub(super) fn select_drag_source(
+        &mut self,
+        tree: &Tree,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.change_tree.selected.contains(&tree.rows[index].key) {
+            self.change_tree.select(tree, index, false, false);
+        }
+        self.focus_change(tree, index, w, cx);
+    }
+
+    fn focus_change(&mut self, tree: &Tree, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.changes_focus.focus(w, cx);
         let row = &tree.rows[index];
         self.selected_file = None;
@@ -214,9 +233,6 @@ impl Workbench {
             let file = &self.data.status.files[tree.files(row)[0]];
             self.selected_file = Some(id.clone());
             self.selected_staged = tree.layer(row).shows_index(file);
-            if prefs(cx).preview_diff && !file.unmerged && self.change_tree.selected.len() == 1 {
-                self.load_change(true, w, cx);
-            }
         }
         cx.notify();
     }
@@ -379,14 +395,17 @@ impl Workbench {
             }
         };
         let tree = tree.clone();
-        Checkbox::new(id)
-            .checked(included == targets.len())
-            .indeterminate(partial || included > 0 && included < targets.len())
-            .accessibility_label(title)
-            .on_change(cx.listener(move |this, _, w, cx| {
+        commit_checkbox(
+            id,
+            title,
+            included == targets.len(),
+            partial || included > 0 && included < targets.len(),
+            cx,
+            cx.listener(move |this, _, w, cx| {
                 cx.stop_propagation();
                 this.mark_rows(&tree, i, w, cx);
-            }))
+            }),
+        )
     }
 
     fn tree_row(&self, tree: &Rc<Tree>, position: usize, cx: &Context<Self>) -> AnyElement {
@@ -395,36 +414,36 @@ impl Workbench {
         let group = &tree.groups[node.group];
         let p = palette(cx);
         let tr = language(cx);
-        let selected = self.change_tree.highlighted(tree, i);
-        let first = position == 0
-            || !self
-                .change_tree
-                .highlighted(tree, tree.visible[position - 1]);
-        let last = position + 1 == tree.visible.len()
-            || !self
-                .change_tree
-                .highlighted(tree, tree.visible[position + 1]);
+        let selected_at = |pos: usize| {
+            self.change_tree
+                .selected
+                .contains(&tree.rows[tree.visible[pos]].key)
+        };
+        let selected = selected_at(position);
         let staging = self.checked.read(cx).uses_index(cx);
         let directory = node.directory();
+        let has_files = !tree.files(node).is_empty();
         let rows = tree.clone();
         let mut row = h_flex()
             .id(("change-node", i))
             .role(Role::TreeItem)
             .aria_label(node.name.clone())
-            .aria_selected(self.change_tree.selected.contains(&node.key))
-            .when(directory, |el| {
+            .aria_selected(selected)
+            .when(directory && has_files, |el| {
                 el.aria_expanded(!self.change_tree.collapsed.contains(&node.key))
             })
             .group("change-row")
             .gap(px(5.))
             .pl(px(3. + node.depth as f32 * 19.))
             .pr(px(4.))
-            .h(px(24.))
+            .h(px(ROW_HEIGHT))
             .w_full()
             .cursor_pointer()
             .when_else(
                 selected,
                 |el| {
+                    let first = position == 0 || !selected_at(position - 1);
+                    let last = position + 1 == tree.visible.len() || !selected_at(position + 1);
                     el.bg(p.accent_light)
                         .when(first, |el| el.rounded_t(px(4.)))
                         .when(last, |el| el.rounded_b(px(4.)))
@@ -441,7 +460,14 @@ impl Workbench {
                     }
                 }
             }));
-        if directory {
+        if self.busy.is_none()
+            && (staging || !prefs(cx).group_by_stage)
+            && group.layer != Layer::Conflict
+            && has_files
+        {
+            row = row.on_drag(ChangeDrag::new(tree, i, cx), ChangeDrag::start);
+        }
+        if directory && has_files {
             let rows = tree.clone();
             let expanded = !self.change_tree.collapsed.contains(&node.key);
             row = row.child(
@@ -468,43 +494,37 @@ impl Workbench {
         } else {
             row = row.child(div().w(px(14.)).flex_shrink_0());
         }
-        if !staging && group.layer != Layer::Conflict && !tree.files(node).is_empty() {
+        if !staging && group.layer != Layer::Conflict && has_files {
             row = row.child(self.row_checkbox(tree, i, cx));
         }
         let owner = cx.weak_entity();
         if directory {
-            let count = tree.files(node).len();
-            let caption = if count == 1 {
-                tr("1 file", "1 个文件").into()
+            let name = label(node.name.clone());
+            if node.depth == 0 {
+                row = row.child(name.font_weight(FontWeight::SEMIBOLD));
             } else {
-                format!("{count} {}", tr("files", "个文件"))
-            };
-            row = row
-                .when(node.depth > 0, |el| {
-                    el.child(icon(Glyph::Folder).size(px(15.)).text_color(p.muted))
-                })
-                .child(
-                    label(node.name.clone())
+                row = row
+                    .child(icon(Glyph::Folder).size(px(15.)).text_color(p.muted))
+                    .child(name.text_ellipsis_start());
+            }
+            if has_files {
+                let caption = super::file_count(tree.files(node).len(), cx);
+                row = row.child(
+                    label(caption.clone())
+                        .id(("change-count", i))
+                        .aria_label(caption)
+                        .text_color(p.muted)
                         .flex_shrink_0()
-                        .when(node.depth == 0, |el| el.font_weight(FontWeight::SEMIBOLD)),
-                )
-                .child(label(caption).text_color(p.muted).flex_shrink_0());
-            let list = group.list.clone();
-            if group.layer == Layer::Checked {
-                let target = list.clone();
-                row = row.on_drop(cx.listener(move |this, drag: &DraggedFile, w, cx| {
-                    if this.session.id() == drag.session {
-                        this.move_file(&drag.path, target.as_deref(), w, cx)
-                    }
-                }));
-                if node.depth == 0
-                    && !cx.global::<Settings>().repositories[self.session.root()]
-                        .lists
-                        .is_empty()
-                    && list == cx.global::<Settings>().repositories[self.session.root()].active_list
-                {
-                    row = row.child(icon(Glyph::Check).size(px(13.)).text_color(p.accent));
-                }
+                        .test_support(),
+                );
+            }
+            let repo = &cx.global::<Settings>().repositories[self.session.root()];
+            if group.layer == Layer::Checked
+                && node.depth == 0
+                && !repo.lists.is_empty()
+                && group.list == repo.active_list
+            {
+                row = row.child(icon(Glyph::Check).size(px(13.)).text_color(p.accent));
             }
             let rows = tree.clone();
             return row
@@ -591,16 +611,7 @@ impl Workbench {
                     ),
             );
         }
-        if group.layer == Layer::Checked && file.worktree_status != '?' {
-            row = row.on_drag(
-                DraggedFile {
-                    session: self.session.id().into(),
-                    path: file.path.clone(),
-                },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
-            );
-        }
-        if self.change_tree.selected.contains(&node.key) && self.change_tree.selected.len() > 1 {
+        if selected && self.change_tree.selected.len() > 1 {
             let rows = tree.clone();
             return row
                 .test_support()
@@ -631,20 +642,23 @@ impl Workbench {
     pub(super) fn tree_view(&self, tree: Rc<Tree>, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
         let keys = tree.clone();
-        let mut list = v_flex()
+        let inset = px(12.);
+        let list = v_flex()
             .id("change-list")
             .role(Role::Tree)
+            .test_support()
             .aria_label(tr("Changes", "更改"))
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .px(px(12.))
             .pt(px(3.))
             .pb(px(4.))
             .track_focus(&self.changes_focus)
             .key_context("ChangedFiles")
+            .on_drag_move(cx.listener(Self::move_change_cursor))
+            .on_drop(cx.listener(Self::drop_changes))
             .on_key_down(cx.listener(move |this, e, w, cx| this.change_keys(&keys, e, w, cx)));
         if tree.visible.is_empty() {
             let text = if self.refreshing {
@@ -654,7 +668,10 @@ impl Workbench {
             } else {
                 tr("No local changes", "没有本地变更")
             };
-            return list.child(key_label(text, cx).p_3()).into_any_element();
+            return list
+                .px(inset)
+                .child(key_label(text, cx).p_3())
+                .into_any_element();
         }
         let widest = tree
             .visible
@@ -662,7 +679,7 @@ impl Workbench {
             .enumerate()
             .max_by_key(|(_, i)| {
                 let row = &tree.rows[**i];
-                row.name.chars().count() + row.depth * 2 + if row.directory() { 10 } else { 0 }
+                row.name.chars().count() + row.depth * 2 + if row.depth == 0 { 10 } else { 0 }
             })
             .map(|(i, _)| i);
         let owner = cx.weak_entity();
@@ -679,9 +696,41 @@ impl Workbench {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(&self.changes_scroll)
         .size_full();
-        list = list
-            .child(visible)
-            .child(Scrollbar::new(&self.changes_scroll).viewport_from_layout());
-        list.into_any_element()
+        let scroll = self.changes_scroll.0.borrow().base_handle.clone();
+        let horizontal = scroll.max_offset().x > px(0.);
+        let scrollbar = |bar: Scrollbar| {
+            let clear = transparent_black();
+            bar.viewport_from_layout()
+                .styles(|styles| styles.track(|track| track.bg(clear).border_color(clear)))
+        };
+        // Keep the last file above the track, while the scrollbar observes
+        // wheel events over the entire list so its thumb appears on scroll.
+        list.child(
+            v_flex()
+                .id("change-viewport")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .when(horizontal, |el| el.mb(Scrollbar::width()))
+                .child(div().size_full().px(inset).child(visible))
+                .child(scrollbar(Scrollbar::vertical(&self.changes_scroll))),
+        )
+        .when(horizontal, |list| {
+            list.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(inset)
+                    .right(inset)
+                    .child(scrollbar(Scrollbar::horizontal(&self.changes_scroll))),
+            )
+        })
+        .on_prepaint(move |_, window, _| {
+            if horizontal != (scroll.max_offset().x > px(0.)) {
+                window.request_animation_frame();
+            }
+        })
+        .into_any_element()
     }
 }

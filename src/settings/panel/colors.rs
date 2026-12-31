@@ -1,13 +1,14 @@
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
-        Colorize, Sizable,
+        Colorize, Disableable, Sizable,
         button::{Button, ButtonVariants},
         color_picker::{ColorPickerEvent, ColorPickerState},
         h_flex,
         input::{Input, InputEvent, InputState},
         popover::Popover,
         slider::Slider,
+        switch::Switch,
         v_flex,
     },
     prelude::FluentBuilder,
@@ -18,7 +19,10 @@ use super::draft;
 use crate::settings::{Appearance, ColorOverrides, Translate, appearance_prefs, language};
 use crate::ui::{
     icon, label,
-    theme::{Palette, apply_appearance, palette},
+    theme::{
+        DARK_ACCENT, DARK_ADDED, DARK_BACKGROUND, DARK_REMOVED, DARK_TEXT, Palette,
+        apply_appearance, palette,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,6 +32,25 @@ enum Tone {
     Text,
     Added,
     Removed,
+}
+
+pub(super) fn keywords(tr: Translate) -> [&'static str; 14] {
+    [
+        tr("Theme", "主题"),
+        tr("Hue", "色相"),
+        tr("Saturation", "饱和度"),
+        tr("Lightness", "亮度"),
+        tr("Light", "亮色"),
+        tr("Dark", "暗色"),
+        tr("Glass in dark mode", "暗色模式下使用玻璃效果"),
+        tr("Pick a color", "选取颜色"),
+        tr("Hex color", "十六进制颜色"),
+        Tone::Accent.label(tr),
+        Tone::Background.label(tr),
+        Tone::Text.label(tr),
+        Tone::Added.label(tr),
+        Tone::Removed.label(tr),
+    ]
 }
 
 impl Tone {
@@ -72,31 +95,49 @@ impl Tone {
                 0x3464c9, 0x6753bf, 0xa84480, 0xbe4642, 0xa25f19, 0x0a7856, 0x086d87,
             ],
             (Self::Accent, false) => [
-                0x386add, 0xb09aff, 0xee95c5, 0xfe907e, 0xf4be68, 0x69cfac, 0x71cedf,
+                DARK_ACCENT,
+                0x845be5,
+                0xc94c95,
+                0xd35151,
+                0xe99a34,
+                0x25ad7e,
+                0x139cbd,
             ],
             (Self::Background, true) => [
                 0xffffff, 0xf5f7fa, 0xf1f4fb, 0xf5f1fa, 0xf9f1ef, 0xf8f5ec, 0xecf6f3,
             ],
             (Self::Background, false) => [
-                0x101215, 0x191c21, 0x1c2331, 0x22202c, 0x2a1f25, 0x26221e, 0x172725,
+                DARK_BACKGROUND,
+                0x1f1f1f,
+                0x2b2b2b,
+                0x252a30,
+                0x25252c,
+                0x2b2825,
+                0x212927,
             ],
             (Self::Text, true) => [
                 0x131519, 0x212935, 0x203959, 0x372b50, 0x47293e, 0x41352b, 0x173a35,
             ],
             (Self::Text, false) => [
-                0xffffff, 0xe5e9f0, 0xd3e3ff, 0xe3daff, 0xf7ddea, 0xf0e6ce, 0xcce9df,
+                DARK_TEXT, 0xbcbec1, 0xd8dadd, 0xe5e9f0, 0xc4cfde, 0xd8d2c8, 0xc5d5ce,
             ],
             (Self::Added, true) => [
                 0x167048, 0x397021, 0x007164, 0x147380, 0x176b98, 0x41598b, 0x6050a8,
             ],
             (Self::Added, false) => [
-                0x7ad4a6, 0xb0db80, 0x61d2bf, 0x56c6d2, 0x73bded, 0x93b7f2, 0xb4a0ee,
+                DARK_ADDED, 0xa5dc70, 0x51dbba, 0x54d9de, 0x57c3ff, 0x79aaff, 0xb297ff,
             ],
             (Self::Removed, true) => [
                 0xac2f46, 0xb73c27, 0xa95310, 0x9a6500, 0xa4266e, 0x91318d, 0x6c458e,
             ],
             (Self::Removed, false) => [
-                0xff939e, 0xff9a82, 0xffb678, 0xf4cb79, 0xf59ac9, 0xe6a0e4, 0xc2a8ef,
+                DARK_REMOVED,
+                0xff976a,
+                0xffb466,
+                0xffcf6b,
+                0xff8bb5,
+                0xe390e3,
+                0xbf9cff,
             ],
         }
     }
@@ -378,7 +419,7 @@ impl Colors {
                     ),
                 ];
                 v_flex()
-                    .w(px(248.))
+                    .w(px(272.))
                     .gap_2()
                     .text_size(px(12.))
                     .child(
@@ -407,7 +448,7 @@ impl Colors {
                                 h_flex()
                                     .h(px(26.))
                                     .gap_2()
-                                    .child(label(name).w(px(65.)).text_color(p.muted))
+                                    .child(label(name).w(px(82.)).text_color(p.muted))
                                     .child(
                                         h_flex()
                                             .relative()
@@ -493,7 +534,11 @@ impl Colors {
             .gap(px(4.))
             .rounded(px(7.))
             .border_1()
-            .border_color(if self.valid(cx) { p.line } else { p.danger })
+            .border_color(if self.valid(cx) {
+                p.input_border
+            } else {
+                p.danger
+            })
             .bg(p.paper)
             .child(self.picker_popup(cx))
             .child(
@@ -527,15 +572,34 @@ impl Colors {
 }
 
 impl Render for Colors {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let tr = language(cx);
+        let prefs = appearance_prefs(cx);
+        let blocked = !p.transparency_allowed || (prefs.theme == Appearance::Dark && p.light);
         v_flex()
             .w_full()
-            .gap(px(15.))
+            .gap(if window.viewport_size().height < px(520.) {
+                px(6.)
+            } else {
+                px(15.)
+            })
             .child(self.modes(cx))
             .child(sample(p))
             .child(self.swatches(cx))
             .child(self.edit_color(cx))
+            .child(
+                h_flex().border_t_1().border_color(p.line).pt_3().child(
+                    Switch::new("window-glass")
+                        .label(tr("Glass in dark mode", "暗色模式下使用玻璃效果"))
+                        .checked(!prefs.solid_window && !blocked)
+                        .disabled(blocked)
+                        .on_change(|enabled, _, cx| {
+                            draft(cx).solid_window = !*enabled;
+                            apply_appearance(cx);
+                        }),
+                ),
+            )
     }
 }
 
@@ -595,7 +659,7 @@ fn sample(p: Palette) -> Div {
                     .px_2()
                     .gap_2()
                     .h(px(22.))
-                    .bg(status.opacity(0.12))
+                    .bg(p.editor.line_background(status))
                     .child(label(mark).text_color(status))
                     .child(label(format!("  let tint = \"{hex}\";")))
             }),

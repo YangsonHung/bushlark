@@ -38,9 +38,12 @@ pub(crate) fn verify(project: &Path, target: &Path) -> Result<()> {
         binary: target.join("debug/bushlark"),
     };
 
+    preferences::changelist_drag(&fixture)?;
+    preferences::change_list_scroll(&fixture)?;
     windows::launcher_round_trip(&fixture)?;
     windows::project_windows(&fixture)?;
     windows::project_trees(&fixture)?;
+    windows::submodule_roots(&fixture)?;
     windows::locate_project_file(&fixture)?;
     windows::log_tab_selection(&fixture)?;
     windows::dock_tools(&fixture)?;

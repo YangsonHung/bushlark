@@ -728,7 +728,7 @@ fn verifies_selected_refs_and_preserves_dirty_or_locked_worktrees() {
     let ignored = fixture.0.join("moved/.env");
     let exclude = repo.join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-    fs::write(exclude, ".env\n").unwrap();
+    fs::write(&exclude, ".env\n").unwrap();
     fs::write(&ignored, "local-only").unwrap();
     assert_eq!(
         session.perform_operation(remove.clone()).unwrap_err().code,
@@ -745,7 +745,27 @@ fn verifies_selected_refs_and_preserves_dirty_or_locked_worktrees() {
     );
     assert_eq!(fs::read_to_string(&untracked).unwrap(), "draft");
     fs::remove_file(untracked).unwrap();
-    session.perform_operation(remove).unwrap();
+    // Opening the worktree creates two ignored files. A parent ignore rule
+    // may hide other user data inside that same directory from git status.
+    let config = fixture.0.join("moved/.bushlark");
+    fs::create_dir(&config).unwrap();
+    fs::write(config.join(".gitignore"), bushlark_core::PROJECT_EXCLUDES).unwrap();
+    let workspace = b"{\"bookmarks\":[]}";
+    fs::write(config.join("workspace.json"), workspace).unwrap();
+    assert!(session.perform_operation(remove).is_err());
+    let confirmed = RemoveWorktreeWithSettings {
+        expected: session.read_repository_info().unwrap().worktrees.remove(1),
+        workspace: workspace.to_vec(),
+    };
+    fs::write(&exclude, ".env\n.bushlark/\n").unwrap();
+    fs::write(config.join("notes"), "private").unwrap();
+    assert!(session.perform_operation(confirmed.clone()).is_err());
+    assert_eq!(fs::read_to_string(config.join("notes")).unwrap(), "private");
+    fs::remove_file(config.join("notes")).unwrap();
+    fs::write(config.join("workspace.json"), "edited").unwrap();
+    assert!(session.perform_operation(confirmed.clone()).is_err());
+    fs::write(config.join("workspace.json"), workspace).unwrap();
+    session.perform_operation(confirmed).unwrap();
     assert_eq!(session.read_repository_info().unwrap().worktrees.len(), 1);
 }
 

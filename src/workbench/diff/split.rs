@@ -68,7 +68,7 @@ impl Edit {
         } else if self.lines[1].is_empty() {
             p.editor.removed
         } else {
-            p.accent
+            p.editor.modified
         }
     }
 
@@ -487,11 +487,7 @@ impl Comparison {
                     .text_right()
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .text_color(if edit.is_some() {
-                        p.ink
-                    } else {
-                        p.muted.opacity(0.8)
-                    })
+                    .text_color(if edit.is_some() { p.ink } else { p.muted })
                     .hover(|el| el.text_color(p.accent).bg(p.hover))
                     .child(n.to_string())
                     .on_mouse_down(
@@ -656,13 +652,13 @@ impl Comparison {
                 && !included
                 && edit.changed_lines().any(|line| part.lines.contains(&line))
         });
-        Checkbox::new(("include-edit", index))
-            .tooltip(tip)
-            .accessibility_label(tip)
-            .checked(included)
-            .indeterminate(partial)
-            .disabled(opposite)
-            .on_click(cx.listener(move |this, _, _, cx| {
+        commit_checkbox(
+            ("include-edit", index),
+            tip,
+            included,
+            partial,
+            cx,
+            cx.listener(move |this, _, _, cx| {
                 let Origin::Change { diff, staged } = &this.content.source else {
                     return;
                 };
@@ -682,8 +678,12 @@ impl Comparison {
                 });
                 this.change = index;
                 cx.notify();
-            }))
-            .into_any_element()
+            }),
+        )
+        .disabled(opposite)
+        .when(opposite, |el| el.opacity(0.5))
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        .into_any_element()
     }
 
     pub(super) fn included(&self, edit: &Edit, cx: &App) -> bool {
@@ -750,7 +750,7 @@ impl Comparison {
         let mut cell = cell;
         if let Some(edit) = edit {
             let color = edit.color(p);
-            cell = cell.bg(color.opacity(if p.light { 0.11 } else { 0.18 }));
+            cell = cell.bg(p.editor.line_background(color));
             let offset = line - edit.lines[side].start;
             if let Some(unit) = self.state.read(cx).inline_unit()
                 && offset < edit.lines[1 - side].len()
@@ -762,7 +762,7 @@ impl Comparison {
                     (
                         span,
                         HighlightStyle {
-                            background_color: Some(color.opacity(0.28)),
+                            background_color: Some(p.editor.word_background(color)),
                             ..Default::default()
                         },
                     )
@@ -776,7 +776,8 @@ impl Comparison {
                     (
                         start..start + matched.len(),
                         HighlightStyle {
-                            background_color: Some(p.warn.opacity(0.45)),
+                            background_color: Some(p.search_background()),
+                            color: Some(p.editor.ink),
                             ..Default::default()
                         },
                     )

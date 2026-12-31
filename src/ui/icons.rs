@@ -50,12 +50,12 @@ pub fn file_icon(path: &str, cx: &App) -> impl IntoElement + use<> {
     .flex_shrink_0()
 }
 
-pub fn app_icon() -> impl IntoElement {
+pub fn app_icon(size: f32) -> impl IntoElement {
     static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
             include_bytes!("../../resources/icons/icon.png").to_vec(),
         ))
     });
-    img(LOGO.clone()).size(px(76.))
+    img(LOGO.clone()).size(px(size)).flex_shrink_0()
 }

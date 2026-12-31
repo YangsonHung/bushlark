@@ -33,10 +33,7 @@ impl Workbench {
         };
         match item {
             TreeRow::Folder {
-                path,
-                name,
-                depth,
-                count,
+                path, name, depth, ..
             } => {
                 let collapsed = self.log.collapsed.contains(&path);
                 h_flex()
@@ -58,7 +55,6 @@ impl Workbench {
                     )
                     .child(icon(Glyph::Folder).text_color(p.muted))
                     .child(label(name))
-                    .child(key_label(count.to_string(), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.log.collapsed.remove(&path) {
                             this.log.collapsed.insert(path.clone());

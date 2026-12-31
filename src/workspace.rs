@@ -1,8 +1,13 @@
 mod launcher;
+mod menu;
+mod open_project;
+mod roots;
 mod switcher;
 mod windows;
 
-use windows::{Project, Projects, initial_size};
+use open_project::Closing;
+use windows::Project;
+pub(crate) use windows::Projects;
 
 use std::{
     path::PathBuf,
@@ -14,22 +19,22 @@ use bushlark_core::{
     initialize_repository,
 };
 use gpui_kit::component::{
-    Sizable, TitleBar, WindowExt, h_flex,
+    TitleBar, WindowExt,
+    button::{Button, ButtonVariants},
+    h_flex,
     input::{InputEvent, InputState},
     notification::Notification,
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
-use crate::settings::{self, Recent, Settings, language, save_settings};
-use crate::shortcuts::{
-    CloneRepo, CloseRepo, CloseTab, FetchAll, NewRepo, Open, ShowLauncher, ShowSettings,
-};
+use crate::settings::{self, OpenProject, Recent, Settings, language, prefs, save_settings};
+use crate::shortcuts::*;
 use crate::ui::{
     form::Form,
-    head_label, key_label,
+    head_label, icon, key_label, label,
     theme::{Region, palette},
-    tool,
+    title_button,
 };
 use crate::workbench::{Workbench, WorkbenchEvent};
 
@@ -43,6 +48,8 @@ struct Opened {
     session: WorktreeSession,
     summary: WorktreeSummary,
     common_dir: PathBuf,
+    settings_check: Result<(), CommandError>,
+    remember: Option<OpenProject>,
 }
 
 impl Opened {
@@ -55,9 +62,11 @@ impl Opened {
         let (session, summary) = WorktreeSession::open(id, &path, Arc::new(SystemGit))?;
         let common_dir = session.common_dir()?;
         Ok(Self {
+            settings_check: session.check_project_settings(),
             session,
             summary,
             common_dir,
+            remember: None,
         })
     }
 }
@@ -91,16 +100,19 @@ pub fn start(paths: Vec<PathBuf>, check: bool, cx: &mut App) {
 struct Workspace {
     focus: FocusHandle,
     search: Entity<InputState>,
-    recent_selection: usize,
+    recent_selection: Option<usize>,
     recent_scroll: ScrollHandle,
     workbench_sized: bool,
-    other_size: Size<Pixels>,
+    launcher_bounds: Option<Bounds<Pixels>>,
+    workbench_bounds: Option<Bounds<Pixels>>,
     switcher: switcher::Switcher,
     sequence: u64,
 }
 
 impl Workspace {
     fn new(workbench_sized: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "macos")]
+        crate::ui::macos::install_material(window, cx);
         window.set_window_title("Bushlark");
         if !workbench_sized {
             cx.global_mut::<Projects>().launcher = Some(window.window_handle());
@@ -110,16 +122,29 @@ impl Workspace {
         let owner = cx.weak_entity();
         window.on_window_should_close(cx, move |w, cx| {
             owner
-                .update(cx, |this, cx| this.request_close(true, w, cx))
+                .update(cx, |this, cx| this.request_close(Closing::Window, w, cx))
                 .unwrap_or(true)
         });
-        let search = cx.new(|cx| InputState::new(window, cx));
+        let mut locale = settings::appearance_prefs(cx).locale;
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language(cx)("Search projects", "搜索项目"))
+        });
+        cx.observe_global_in::<Settings>(window, move |this, w, cx| {
+            let current = settings::appearance_prefs(cx).locale;
+            if locale != current {
+                locale = current;
+                this.search.update(cx, |input, cx| {
+                    input.set_placeholder(language(cx)("Search projects", "搜索项目"), w, cx);
+                });
+            }
+        })
+        .detach();
         cx.subscribe_in(
             &search,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.recent_selection = 0;
+                    this.recent_selection = None;
                     this.recent_scroll.scroll_to_item(0);
                     cx.notify();
                 }
@@ -156,16 +181,52 @@ impl Workspace {
         Self {
             focus,
             search,
-            recent_selection: 0,
+            recent_selection: None,
             recent_scroll: ScrollHandle::new(),
             workbench_sized,
-            other_size: initial_size(!workbench_sized),
+            launcher_bounds: None,
+            workbench_bounds: None,
             switcher: switcher::Switcher::new(cx),
             sequence: 0,
         }
     }
 
     fn open(&mut self, path: PathBuf, mode: Launch, window: &mut Window, cx: &mut Context<Self>) {
+        let destination = if Projects::current(window, cx).is_some() {
+            prefs(cx).open_project
+        } else {
+            OpenProject::NewWindow
+        };
+        if destination != OpenProject::NewWindow && !Projects::can_close(window, false, cx) {
+            return;
+        }
+        self.open_with(path, mode, destination, window, cx);
+    }
+
+    fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if let [path] = paths {
+            self.open(path.clone(), Launch::Open, window, cx);
+        } else if Projects::can_close(window, false, cx) {
+            for path in paths {
+                self.open_with(
+                    path.clone(),
+                    Launch::Open,
+                    OpenProject::NewWindow,
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn open_with(
+        &mut self,
+        path: PathBuf,
+        mode: Launch,
+        destination: OpenProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sequence += 1;
         let ticket = self.sequence;
         let request = (window.window_handle(), ticket);
@@ -182,7 +243,9 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 cx.global_mut::<Projects>().pending.remove(&request);
                 match result {
-                    Ok(opened) => this.add(opened, ticket == this.sequence, window, cx),
+                    Ok(opened) => {
+                        this.add(opened, destination, ticket == this.sequence, window, cx)
+                    }
                     Err(error) => {
                         if !cx.global::<Projects>().loading(window)
                             && Projects::current(window, cx).is_none()
@@ -198,7 +261,14 @@ impl Workspace {
         .detach();
     }
 
-    fn add(&mut self, opened: Opened, activate: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(
+        &mut self,
+        opened: Opened,
+        destination: OpenProject,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = opened.session.root();
         let projects = cx.global::<Projects>();
         if let Some(existing) = projects.open.iter().find(|p| p.info.path == path) {
@@ -210,64 +280,81 @@ impl Workspace {
         if projects.opening.contains(path) {
             return;
         }
-        if Projects::current(window, cx).is_some() {
-            windows::open_window(Some(opened), activate, window, cx);
-        } else {
+        if Projects::current(window, cx).is_none() {
             let active = window.is_window_active() || crate::driver_mode();
             self.attach(opened, active, window, cx);
+            return;
+        }
+        match destination {
+            OpenProject::Ask => self.ask_open_project(opened, window, cx),
+            OpenProject::NewWindow => windows::open_window(Some(opened), activate, window, cx),
+            OpenProject::ThisWindow => {
+                self.request_close(Closing::Replace(Box::new(opened)), window, cx);
+            }
         }
     }
 
-    fn attach(
-        &mut self,
+    fn make_workbench(
+        &self,
         opened: Opened,
-        activate: bool,
+        project_root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let path = opened.session.root();
+    ) -> Entity<Workbench> {
         let writes = cx
             .global::<Projects>()
             .open
             .iter()
-            .map(|p| p.workbench.read(cx))
+            .flat_map(|p| &p.roots)
+            .map(|view| view.read(cx))
             .find(|repo| repo.common_dir == opened.common_dir)
             .map(|repo| repo.writes.clone())
             .unwrap_or_else(|| Arc::new(Mutex::new(())));
-        let info = Recent {
-            path: path.to_owned(),
-            branch: head_label(&opened.summary.head),
-        };
-        cx.global_mut::<Settings>()
-            .remember(&info.path, info.branch.clone());
-        save_settings(window, cx);
         let view = cx.new(|cx| {
-            Workbench::new(
+            let mut workbench = Workbench::new(
                 opened.session,
                 opened.summary,
                 opened.common_dir,
                 writes,
                 window,
                 cx,
-            )
+            );
+            workbench.project_root = project_root;
+            workbench
         });
         cx.subscribe_in(
             &view,
             window,
             |this, origin, event, window, cx| match event {
                 WorkbenchEvent::Open(path) => this.open(path.clone(), Launch::Open, window, cx),
-                WorkbenchEvent::Activate => Projects::activate(window, cx),
+                WorkbenchEvent::Activate => {
+                    this.activate_root(origin.clone(), window, cx);
+                    Projects::activate(window, cx);
+                }
+                WorkbenchEvent::SelectRoot(path) => this.select_root(path, window, cx),
+                WorkbenchEvent::ModulesChanged => this.sync_modules(origin.clone(), window, cx),
+                WorkbenchEvent::HistoryChanged => {
+                    this.rebuild_log(window, cx);
+                }
+                WorkbenchEvent::CatalogChanged => {
+                    if let Some(active) = Projects::current(window, cx)
+                        && &active != origin
+                    {
+                        active.update(cx, |_, cx| cx.notify());
+                    }
+                    cx.notify();
+                }
                 WorkbenchEvent::Updated | WorkbenchEvent::HeadChanged => {
-                    let origin = origin.read(cx);
-                    let root = origin.session.root().to_owned();
-                    let common = origin.common_dir.clone();
-                    let head = origin.branch.clone();
+                    let repo = origin.read(cx);
+                    let root = repo.session.root().to_owned();
+                    let common = repo.common_dir.clone();
+                    let head = repo.branch.clone();
                     if matches!(event, WorkbenchEvent::HeadChanged)
                         && let Some(entry) = cx
                             .global_mut::<Projects>()
                             .open
                             .iter_mut()
-                            .find(|p| p.window == window.window_handle())
+                            .find(|p| p.info.path == root)
                     {
                         entry.info.branch.clone_from(&head);
                     }
@@ -280,13 +367,22 @@ impl Workspace {
                     {
                         recent.branch = head;
                         save_settings(window, cx);
+                        menus(cx);
                     }
                     if matches!(event, WorkbenchEvent::Updated) {
                         let others = cx.global::<Projects>().open.clone();
                         for other in others {
-                            let repo = other.workbench.read(cx);
-                            if repo.common_dir == common && repo.session.root() != root {
-                                other.update(cx, |repo, window, cx| repo.refresh(true, window, cx));
+                            for view in &other.roots {
+                                let repo = view.read(cx);
+                                let parent = repo
+                                    .modules
+                                    .iter()
+                                    .any(|m| repo.session.root().join(&m.path) == root);
+                                if view != origin && (repo.common_dir == common || parent) {
+                                    other.update(view, cx, |repo, window, cx| {
+                                        repo.refresh(true, window, cx)
+                                    });
+                                }
                             }
                         }
                     }
@@ -295,6 +391,37 @@ impl Workspace {
             },
         )
         .detach();
+        view
+    }
+
+    fn attach(
+        &mut self,
+        opened: Opened,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = opened.session.root();
+        let info = Recent {
+            path: path.to_owned(),
+            branch: head_label(&opened.summary.head),
+        };
+        let settings = cx.global_mut::<Settings>();
+        if let Some(policy) = opened.remember {
+            settings.update_preferences(|prefs| prefs.open_project = policy);
+        }
+        settings.remember(&info.path, info.branch.clone());
+        let state = settings.repositories.get_mut(&info.path).unwrap();
+        if let Err(error) =
+            state
+                .project
+                .open(&info.path, &opened.settings_check, state.project_pending)
+        {
+            let message = language(cx)("Could not load project settings.", "无法读取项目设置。");
+            window.push_notification(Notification::warning(format!("{message} {error}")), cx);
+        }
+        save_settings(window, cx);
+        let view = self.make_workbench(opened, info.path.clone(), window, cx);
         let handle = window.window_handle();
         let projects = cx.global_mut::<Projects>();
         if projects.launcher == Some(handle) {
@@ -302,32 +429,45 @@ impl Workspace {
         }
         projects.open.push(Project {
             window: handle,
+            roots: vec![view.clone()],
+            timeline: Default::default(),
+            hidden_roots: Default::default(),
             workbench: view.clone(),
             info,
         });
-        self.resize_for_page(true, window);
+        menus(cx);
+        self.resize_for_page(true, window, cx);
         if activate {
             Projects::select(window, cx);
         }
         view.update(cx, |repo, cx| {
             window.set_window_title(&format!("{} — Bushlark", repo.name));
+            if cx.global::<Settings>().repositories[repo.session.root()].project_pending {
+                repo.save_project(window, cx);
+            }
             repo.focus.focus(window, cx);
             repo.refresh(false, window, cx);
         });
         cx.notify();
     }
 
-    fn resize_for_page(&mut self, workbench: bool, window: &mut Window) {
+    fn resize_for_page(&mut self, workbench: bool, window: &mut Window, cx: &App) {
         if self.workbench_sized == workbench {
             return;
         }
         self.workbench_sized = workbench;
-        if !window.is_maximized() && !window.is_fullscreen() {
-            let next = std::mem::replace(&mut self.other_size, window.viewport_size());
-            window.resize(next);
-        } else {
-            self.other_size = initial_size(!workbench);
+        window.set_traffic_light_position(windows::traffic_lights(workbench));
+        if window.is_maximized() || window.is_fullscreen() {
+            return;
         }
+        let saved = if workbench {
+            self.launcher_bounds = Some(window.bounds());
+            self.workbench_bounds
+        } else {
+            self.workbench_bounds = Some(window.bounds());
+            self.launcher_bounds
+        };
+        windows::restore_page(window, cx, workbench, saved);
     }
 
     fn launcher(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,8 +480,8 @@ impl Workspace {
 
     fn show_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.global_mut::<Projects>().launcher = Some(window.window_handle());
-        self.resize_for_page(false, window);
-        self.recent_selection = 0;
+        self.resize_for_page(false, window, cx);
+        self.recent_selection = None;
         self.recent_scroll.scroll_to_item(0);
         window.set_window_title("Bushlark");
         self.focus.focus(window, cx);
@@ -351,20 +491,20 @@ impl Workspace {
     fn quit(window: &mut Window, cx: &mut App) {
         let can_quit = |window: &mut Window, cx: &mut App| {
             Projects::can_close(window, true, cx)
-                && cx.global::<Projects>().open.clone().iter().all(|project| {
-                    project
-                        .workbench
-                        .update(cx, |repo, cx| repo.can_close(window, cx))
-                })
+                && cx
+                    .global::<Projects>()
+                    .open
+                    .clone()
+                    .iter()
+                    .flat_map(|p| &p.roots)
+                    .all(|view| view.update(cx, |repo, cx| repo.can_close(window, cx)))
         };
         if !can_quit(window, cx) {
             return;
         }
-        let projects = &cx.global::<Projects>().open;
-        let edits = projects.iter().any(|p| p.workbench.read(cx).has_edits(cx));
-        let terminals = projects
-            .iter()
-            .any(|p| p.workbench.read(cx).has_terminals(cx));
+        let mut roots = cx.global::<Projects>().open.iter().flat_map(|p| &p.roots);
+        let edits = roots.clone().any(|view| view.read(cx).has_edits(cx));
+        let terminals = roots.any(|view| view.read(cx).has_terminals(cx));
         if !edits && !terminals {
             cx.quit();
             return;
@@ -397,23 +537,40 @@ impl Workspace {
         });
     }
 
-    fn request_close(&mut self, native: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn request_close(
+        &mut self,
+        action: Closing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !Projects::can_close(window, false, cx) {
             return false;
         }
-        let Some(repo) = Projects::current(window, cx) else {
+        let Some(project) = Projects::for_window(window, cx).cloned() else {
             return true;
         };
-        if !repo.update(cx, |view, cx| view.can_close(window, cx)) {
+        if !project
+            .roots
+            .iter()
+            .all(|repo| repo.update(cx, |view, cx| view.can_close(window, cx)))
+        {
             return false;
         }
-        let edits = repo.read(cx).has_edits(cx);
-        let terminals = repo.read(cx).has_terminals(cx);
+        let edits = project.roots.iter().any(|view| view.read(cx).has_edits(cx));
+        let terminals = project
+            .roots
+            .iter()
+            .any(|view| view.read(cx).has_terminals(cx));
         if !edits && !terminals {
-            return true;
+            if matches!(action, Closing::Window) {
+                return true;
+            }
+            self.finish_close(action, window, cx);
+            return false;
         }
         let tr = language(cx);
         let owner = cx.weak_entity();
+        let action = std::cell::Cell::new(Some(action));
         Form::new(
             if terminals {
                 if edits {
@@ -429,18 +586,24 @@ impl Workspace {
             },
             tr("Close Repository", "关闭仓库"),
         )
-        .note(repo.read(cx).session.root().display().to_string())
+        .note(project.info.path.display().to_string())
         .danger()
         .open(window, cx, move |_, w, cx| {
             let _ = owner.update(cx, |this, cx| {
-                if Projects::current(w, cx).as_ref() == Some(&repo)
+                if Projects::for_window(w, cx).is_some_and(|p| p.roots == project.roots)
                     && Projects::can_close(w, false, cx)
-                    && repo.update(cx, |view, cx| view.can_close(w, cx))
+                    && project
+                        .roots
+                        .iter()
+                        .all(|repo| repo.update(cx, |view, cx| view.can_close(w, cx)))
+                    && let Some(action) = action.take()
                 {
-                    if native {
-                        w.remove_window();
+                    if let Closing::Replace(opened) = action {
+                        this.recheck_project(*opened, w, cx, |this, opened, w, cx| {
+                            this.finish_close(Closing::Replace(Box::new(opened)), w, cx);
+                        });
                     } else {
-                        this.close_project(w, cx);
+                        this.finish_close(action, w, cx);
                     }
                 }
             });
@@ -450,9 +613,7 @@ impl Workspace {
     }
 
     fn close_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if Projects::current(window, cx).is_some() && self.request_close(false, window, cx) {
-            self.close_project(window, cx);
-        }
+        self.request_close(Closing::Project, window, cx);
     }
 
     fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,6 +622,7 @@ impl Workspace {
             window.remove_window();
         } else {
             projects.open.clear();
+            menus(cx);
             self.show_launcher(window, cx);
         }
     }
@@ -475,11 +637,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(result) = picker.await else { return };
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(Some(paths)) => {
-                    for path in paths {
-                        this.open(path, Launch::Open, window, cx);
-                    }
-                }
+                Ok(Some(paths)) => this.open_paths(&paths, window, cx),
                 Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
                 Ok(None) => {}
             });
@@ -559,48 +717,130 @@ impl Workspace {
         });
     }
 
-    fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> TitleBar {
+    fn show_settings(page: Option<settings::Page>, window: &mut Window, cx: &mut App) {
+        let project = Projects::for_window(window, cx).map(|p| p.roots[0].read(cx).name.clone());
+        settings::show(project, page, window, cx);
+    }
+
+    fn titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
-        let mut bar = h_flex()
+        let loading = cx.global::<Projects>().loading(window);
+        let progress = |cx: &App| {
+            key_label(tr("Opening…", "正在打开…"), cx)
+                .id("opening-project")
+                .test_support()
+        };
+        let Some(project) = Projects::for_window(window, cx) else {
+            let style = p.launcher();
+            return TitleBar::new()
+                .h(px(30.))
+                .pl(px(84.))
+                .pt(px(3.))
+                .pr(px(16.))
+                .bg(style.surface)
+                .border_color(style.line)
+                .child(
+                    label(tr("Welcome to Bushlark", "欢迎使用 Bushlark"))
+                        .text_color(style.muted.blend(style.ink.opacity(0.30)))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .when(loading, |bar| bar.child(progress(cx)))
+                .into_any_element();
+        };
+
+        let repo = project.workbench.clone();
+        let name = project.roots[0].read(cx).name.clone();
+        let colors = switcher::project_colors(&project.info.path);
+        let trigger = Button::new("project-switcher")
+            .ghost()
+            .accessibility_label(tr("Switch Project", "切换项目"))
+            .tooltip(project.info.path.display().to_string())
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(5.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .text_color(p.ink)
+                    .child(switcher::badge(&name, colors))
+                    .child(
+                        label(name)
+                            .max_w((window.viewport_size().width * 0.14).min(px(156.)))
+                            .text_ellipsis_middle()
+                            .font_weight(FontWeight::NORMAL),
+                    )
+                    .child(icon(Glyph::ChevronDown).size(px(12.)).text_color(p.muted)),
+            );
+        let bar = h_flex()
             .size_full()
             .gap(px(8.))
-            .pr_2()
-            .child(self.project_menu(window, cx));
-        let project = Projects::current(window, cx);
-        if let Some(repo) = &project {
-            bar = bar.child(repo.update(cx, |repo, cx| repo.title_actions(window, cx)));
-        }
-        if cx.global::<Projects>().loading(window) {
-            bar = bar.child(
-                key_label(tr("Opening…", "正在打开…"), cx)
-                    .id("opening-project")
-                    .test_support(),
-            );
-        }
-        bar = bar.child(div().flex_1());
-        if let Some(repo) = project {
-            bar = bar.child(
-                tool(
+            .pr(px(5.))
+            .child(self.project_menu(trigger, cx))
+            .child(repo.update(cx, |repo, cx| repo.title_actions(cx)))
+            .when(loading, |bar| bar.child(progress(cx)))
+            .child(
+                title_button(
                     "search-actions",
                     Glyph::Search,
-                    tr("Search Everywhere  ⌃V", "全局搜索  ⌃V"),
+                    crate::shortcuts::hint(
+                        tr("Search Everywhere", "全局搜索"),
+                        &ShowOperations,
+                        cx,
+                    ),
+                    p,
                 )
-                .with_size(px(26.))
-                .size(px(30.))
-                .icon(crate::ui::icon(Glyph::Search).text_color(p.muted))
                 .on_click(move |_, w, cx| repo.update(cx, |this, cx| this.quick_actions(w, cx))),
+            )
+            .child(
+                title_button(
+                    "settings",
+                    Glyph::Settings,
+                    tr("Settings  ⌘,", "设置  ⌘,"),
+                    p,
+                )
+                .on_click(|_, w, cx| Self::show_settings(None, w, cx)),
             );
-        }
-        TitleBar::new().h(px(40.)).bg(p.chrome).child(
-            bar.child(
-                tool("settings", Glyph::Settings, tr("Settings  ⌘,", "设置  ⌘,"))
-                    .with_size(px(26.))
-                    .size(px(30.))
-                    .icon(crate::ui::icon(Glyph::Settings).text_color(p.muted))
-                    .on_click(|_, w, cx| settings::show(w, cx)),
-            ),
-        )
+
+        // The two fades meet at the project icon, even in a wide window.
+        let tint = p.project_tint(colors);
+        let peak = linear_color_stop(tint, 1.);
+        let clear = linear_color_stop(tint.opacity(0.), 0.);
+        let glow = h_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .child(
+                div()
+                    .h_full()
+                    .w(px(103.))
+                    .bg(linear_gradient(90., clear, peak)),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .w(px(600.))
+                    .bg(linear_gradient(270., clear, peak)),
+            );
+        div()
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(41.))
+            .child(glow)
+            .child(
+                TitleBar::new()
+                    .h(px(41.))
+                    .pl(px(85.))
+                    .pb(px(3.))
+                    .border_b_0()
+                    .bg(transparent_black())
+                    .child(bar),
+            )
+            .into_any_element()
     }
 }
 
@@ -617,7 +857,7 @@ impl Render for Workspace {
         v_flex()
             .id("workspace")
             .size_full()
-            .bg(p.chrome)
+            .bg(p.project_frame())
             .text_color(p.ink)
             .text_size(px(13.))
             .font_family(Region::Interface.font(cx))
@@ -626,12 +866,34 @@ impl Render for Workspace {
             .when(launcher, |root| {
                 root.on_key_down(cx.listener(Self::launcher_key))
             })
+            .on_action(|_: &About, w, cx| menu::about(w, cx))
+            .on_action(|_: &OpenGuide, w, cx| menu::guide(w, cx))
+            .on_action(|_: &Minimize, w, _| w.minimize_window())
+            .on_action(|_: &Zoom, w, _| w.zoom_window())
+            .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
+            .on_action(|_: &NextProject, w, cx| menu::cycle_project(true, w, cx))
+            .on_action(|_: &PreviousProject, w, cx| menu::cycle_project(false, w, cx))
+            .on_action(cx.listener(|this, recent: &OpenRecent, w, cx| {
+                if let Some(project) = cx
+                    .global::<Projects>()
+                    .open
+                    .iter()
+                    .find(|p| p.info.path == recent.0)
+                {
+                    Projects::focus(project.window, cx);
+                } else {
+                    this.open(recent.0.clone(), Launch::Open, w, cx);
+                }
+            }))
             .on_action(|_: &FetchAll, _, cx| Projects::fetch_all(cx))
             .on_action(cx.listener(|this, _: &Open, w, cx| this.choose(w, cx)))
             .on_action(cx.listener(|this, _: &NewRepo, w, cx| this.create(false, w, cx)))
             .on_action(cx.listener(|this, _: &CloneRepo, w, cx| this.create(true, w, cx)))
             .on_action(cx.listener(|this, _: &ShowLauncher, w, cx| this.launcher(w, cx)))
-            .on_action(|_: &ShowSettings, w, cx| settings::show(w, cx))
+            .on_action(|_: &ShowSettings, w, cx| Self::show_settings(None, w, cx))
+            .on_action(|_: &ShowKeymap, w, cx| {
+                Self::show_settings(Some(settings::Page::Keymap), w, cx)
+            })
             .on_action(cx.listener(|this, _: &CloseRepo, w, cx| this.close_repository(w, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
                 if Projects::current(w, cx).is_none() {
@@ -643,9 +905,7 @@ impl Render for Workspace {
                 }
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
-                for path in paths.paths() {
-                    this.open(path.clone(), Launch::Open, w, cx);
-                }
+                this.open_paths(paths.paths(), w, cx);
             }))
             .child(title)
             .child(div().relative().flex_1().min_h_0().w_full().child(content))

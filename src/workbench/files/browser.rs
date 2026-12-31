@@ -1,31 +1,35 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gpui_kit::component::{
-    Selectable, Sizable, h_flex,
+    Sizable, h_flex,
     input::{Escape, Input, InputEvent, InputState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
-use crate::settings::{Settings, language, prefs, save_settings};
+use crate::settings::{Settings, language, prefs};
 use crate::ui::{
-    copy_text, icon, icons::file_icon, key_label, label, menu_item, short_oid, theme::palette, tool,
+    copy_text, icon, icons::file_icon, key_label, label, menu_item, short_oid, theme::palette,
 };
-use crate::workbench::file_tree::{TreeRow, file_tree};
+use crate::workbench::file_tree::{TreeRow, project_tree};
 
 pub enum FileAction {
-    Hide,
-    Locate,
-    Open(PathBuf),
-    Blame(String),
-    History(String),
-    Compare(String),
-    Clipboard(PathBuf),
-    Worktree,
+    File(PathAction, PathBuf),
+    UpdateModule(String),
+}
+
+#[derive(Clone, Copy)]
+pub enum PathAction {
+    Open,
+    Blame,
+    History,
+    Compare,
+    Clipboard,
 }
 
 pub struct Files {
@@ -34,11 +38,16 @@ pub struct Files {
     root_open: bool,
     searching: bool,
     search: Entity<InputState>,
-    files: Vec<PathBuf>,
+    files: Rc<[PathBuf]>,
+    module_files: BTreeMap<String, Rc<[PathBuf]>>,
+    nested: Vec<PathBuf>,
+    directories: Vec<String>,
+    modules: Vec<bushlark_core::SubmoduleInfo>,
     matches: Vec<usize>,
     rows: Vec<TreeRow>,
     selected: Option<usize>,
-    expanded: HashSet<String>,
+    expand_all: bool,
+    expanded: BTreeMap<String, bool>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
@@ -68,10 +77,12 @@ impl Files {
             },
         )
         .detach();
-        let mut flat = prefs(cx).flat_files;
+        let mut layout = (prefs(cx).flat_files, prefs(cx).sort_project_by_type);
         cx.observe_global::<Settings>(move |this, cx| {
-            if flat != prefs(cx).flat_files {
-                flat = !flat;
+            let next = (prefs(cx).flat_files, prefs(cx).sort_project_by_type);
+            if layout != next {
+                layout = next;
+                this.selected = None;
                 this.layout(cx);
             }
         })
@@ -82,13 +93,40 @@ impl Files {
             root_open: true,
             searching: false,
             search,
-            files: vec![],
+            files: Rc::default(),
+            module_files: BTreeMap::new(),
+            nested: Vec::new(),
+            directories: Vec::new(),
+            modules: vec![],
             matches: vec![],
             rows: vec![],
             selected: None,
-            expanded: HashSet::new(),
+            expand_all: false,
+            expanded: BTreeMap::new(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn set_modules(
+        &mut self,
+        modules: &[bushlark_core::SubmoduleInfo],
+        cx: &mut Context<Self>,
+    ) {
+        self.modules = modules.to_vec();
+        self.module_files.retain(|path, _| {
+            modules
+                .iter()
+                .any(|m| &m.path == path && m.current_oid.is_some())
+        });
+        self.layout(cx);
+    }
+
+    pub fn set_module_files(&mut self, path: String, files: Rc<[PathBuf]>, cx: &mut Context<Self>) {
+        let visible = self.is_expanded(&path) || !self.search.read(cx).value().is_empty();
+        self.module_files.insert(path, files);
+        if visible {
+            self.layout(cx);
         }
     }
 
@@ -99,8 +137,10 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         if revision != self.revision {
-            self.files.clear();
+            self.files = Rc::default();
+            self.directories.clear();
             self.rows.clear();
+            self.expand_all = false;
             self.expanded.clear();
             self.root_open = true;
             self.selected = None;
@@ -111,12 +151,19 @@ impl Files {
         cx.notify();
     }
 
-    pub fn load(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.files == files {
-            return;
+    pub fn load(
+        &mut self,
+        files: Vec<PathBuf>,
+        directories: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<[PathBuf]>> {
+        if *self.files == files && self.directories == directories {
+            return None;
         }
-        self.files = files;
+        self.files = files.into();
+        self.directories = directories;
         self.layout(cx);
+        Some(self.files.clone())
     }
 
     pub fn search(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -144,7 +191,7 @@ impl Files {
         self.search(false, w, cx);
         self.root_open = true;
         for (end, _) in path.match_indices('/') {
-            self.expanded.insert(path[..end].to_owned());
+            self.expanded.insert(path[..end].to_owned(), true);
         }
         self.layout(cx);
         if let Some(row) = self.rows.iter().position(
@@ -156,34 +203,87 @@ impl Files {
         true
     }
 
+    fn is_expanded(&self, path: &str) -> bool {
+        self.expanded.get(path).copied().unwrap_or(self.expand_all)
+    }
+
+    pub(super) fn expand_folders(&mut self, expand: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.search(false, w, cx);
+        self.root_open = true;
+        self.expand_all = expand;
+        self.expanded.clear();
+        self.selected = None;
+        self.layout(cx);
+    }
+
     fn layout(&mut self, cx: &mut Context<Self>) {
         let filter = self.search.read(cx).value().to_lowercase();
-        self.matches = self
-            .files
+        let flat = prefs(cx).flat_files || !filter.is_empty();
+        let modules = if self.revision.is_none() {
+            self.modules.as_slice()
+        } else {
+            &[]
+        };
+        let folders = modules
             .iter()
-            .enumerate()
-            .filter_map(|(index, file)| {
-                if filter.is_empty() || file.to_string_lossy().to_lowercase().contains(&filter) {
-                    Some(index)
-                } else {
-                    None
+            .map(|m| m.path.as_str())
+            .collect::<HashSet<_>>();
+        // Only materialize paths below expanded gitlinks. The source lists
+        // are shared with the module's own working tree.
+        self.nested.clear();
+        if self.revision.is_none() {
+            for (root, files) in &self.module_files {
+                if !filter.is_empty() || (!flat && self.is_expanded(root)) {
+                    self.nested
+                        .extend(files.iter().map(|path| Path::new(root).join(path)));
                 }
-            })
-            .collect();
+            }
+        }
+        let mut matches = std::mem::take(&mut self.matches);
+        matches.clear();
+        for (index, file) in self.files.iter().chain(&self.nested).enumerate() {
+            let path = file.to_string_lossy();
+            if !flat && folders.contains(path.as_ref()) {
+                continue;
+            }
+            if filter.is_empty() || path.to_lowercase().contains(&filter) {
+                matches.push(index);
+            }
+        }
+        if prefs(cx).sort_project_by_type {
+            matches.sort_by_cached_key(|&index| {
+                self.path_at(index)
+                    .extension()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+            });
+        }
+        self.matches = matches;
         let paths = self
             .matches
             .iter()
-            .map(|&i| self.files[i].to_string_lossy())
+            .map(|&index| self.path_at(index).to_string_lossy())
             .collect::<Vec<_>>();
-        self.rows = file_tree(
+        self.rows = project_tree(
             paths.iter().map(|p| p.as_ref()),
-            prefs(cx).flat_files || !filter.is_empty(),
-            |path| self.expanded.contains(path),
+            self.directories.iter().map(String::as_str).chain(folders),
+            flat,
+            |path| self.is_expanded(path),
         );
         self.selected = self.selected.filter(|&index| index < self.rows.len());
         self.scroll
             .scroll_to_item(self.selected.unwrap_or(0), ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    fn path_at(&self, file: usize) -> &Path {
+        self.files
+            .get(file)
+            .unwrap_or_else(|| &self.nested[file - self.files.len()])
+    }
+
+    fn matched_path(&self, index: usize) -> &Path {
+        self.path_at(self.matches[index])
     }
 
     pub fn paths(&self) -> &[PathBuf] {
@@ -195,7 +295,7 @@ impl Files {
             return None;
         }
         match self.rows.get(self.selected?)? {
-            TreeRow::File { index, .. } => Some(&self.files[self.matches[*index]]),
+            TreeRow::File { index, .. } => Some(self.matched_path(*index)),
             _ => None,
         }
     }
@@ -204,14 +304,22 @@ impl Files {
         self.focus.focus(w, cx);
         match self.selected.and_then(|i| self.rows.get(i)) {
             Some(TreeRow::Folder { path, .. }) => {
-                if !self.expanded.remove(path) {
-                    self.expanded.insert(path.clone());
+                if self.revision.is_none()
+                    && self
+                        .modules
+                        .iter()
+                        .any(|m| &m.path == path && m.current_oid.is_none())
+                {
+                    cx.emit(FileAction::UpdateModule(path.clone()));
+                    return;
                 }
+                self.expanded.insert(path.clone(), !self.is_expanded(path));
                 self.layout(cx);
             }
-            Some(TreeRow::File { index, .. }) => {
-                cx.emit(FileAction::Open(self.files[self.matches[*index]].clone()))
-            }
+            Some(TreeRow::File { index, .. }) => cx.emit(FileAction::File(
+                PathAction::Open,
+                self.matched_path(*index).to_owned(),
+            )),
             None => {}
         }
     }
@@ -219,6 +327,23 @@ impl Files {
     fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
+        let (path, depth) = match &self.rows[index] {
+            TreeRow::Folder { path, depth, .. } => (Path::new(path), *depth),
+            TreeRow::File { index, depth } => (self.matched_path(*index), *depth),
+        };
+        let module = self
+            .modules
+            .iter()
+            .find(|m| self.revision.is_none() && Path::new(&m.path) == path);
+        let expandable = matches!(&self.rows[index], TreeRow::Folder { .. })
+            && module.is_none_or(|m| m.current_oid.is_some());
+        let clicks_to_activate =
+            if expandable || (module.is_none() && prefs(cx).open_files_on_single_click) {
+                1
+            } else {
+                2
+            };
+        let module_path = module.map(|m| PathBuf::from(&m.path));
         let base = h_flex()
             .id(("project-path", index))
             .role(Role::TreeItem)
@@ -238,25 +363,87 @@ impl Files {
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.selected = Some(index);
                 this.focus.focus(w, cx);
-                if matches!(this.rows.get(index), Some(TreeRow::Folder { .. }))
-                    || e.click_count() >= 2
+                if e.click_count() == 2
+                    && let Some(path) = &module_path
                 {
+                    cx.emit(FileAction::File(PathAction::Open, path.clone()));
+                } else if e.click_count() == clicks_to_activate {
                     this.activate(w, cx);
                 }
                 cx.notify();
             }));
+        if let Some(module) = module {
+            let can_open = module.current_oid.is_some();
+            let expanded = self.is_expanded(&module.path);
+            let name = match &self.rows[index] {
+                TreeRow::Folder { name, .. } => name,
+                TreeRow::File { .. } => &module.path,
+            };
+            let badge = if module.conflicted {
+                Some(tr("Conflicted", "有冲突"))
+            } else if let Some(oid) = &module.current_oid {
+                (oid != &module.expected_oid).then(|| short_oid(oid))
+            } else {
+                Some(tr("Not initialized", "未初始化"))
+            };
+            let owner = cx.weak_entity();
+            let open = path.to_owned();
+            let update = module.path.clone();
+            let update_label = if can_open {
+                tr("Update Submodule", "更新子模块")
+            } else {
+                tr("Initialize Submodule", "初始化子模块")
+            };
+            return base
+                .aria_label(module.path.clone())
+                .pl(px(if expandable { 26. } else { 43. }) + px(depth as f32 * 18.))
+                .when(expandable, |row| {
+                    row.aria_expanded(expanded).child(
+                        icon(if expanded {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        })
+                        .size(px(13.)),
+                    )
+                })
+                .child(icon(Glyph::FolderGit2).text_color(p.accent))
+                .child(
+                    label(name.clone())
+                        .id(("project-module", index))
+                        .test_support(),
+                )
+                .when_some(badge, |row, text| {
+                    row.child(key_label(format!("[{text}]"), cx))
+                })
+                .context_menu(move |menu, _, _| {
+                    let open = open.clone();
+                    let update = update.clone();
+                    menu.item(
+                        menu_item(
+                            &owner,
+                            tr("Open Submodule", "打开子模块"),
+                            move |_, _, cx| {
+                                cx.emit(FileAction::File(PathAction::Open, open.clone()))
+                            },
+                        )
+                        .disabled(!can_open),
+                    )
+                    .item(menu_item(&owner, update_label, move |_, _, cx| {
+                        cx.emit(FileAction::UpdateModule(update.clone()))
+                    }))
+                })
+                .into_any_element();
+        }
         match &self.rows[index] {
             TreeRow::Folder {
-                path,
-                name,
-                count,
-                depth,
+                path, name, depth, ..
             } => base
                 .aria_label(path.clone())
-                .aria_expanded(self.expanded.contains(path))
+                .aria_expanded(self.is_expanded(path))
                 .pl(px(26. + *depth as f32 * 18.))
                 .child(
-                    icon(if self.expanded.contains(path) {
+                    icon(if self.is_expanded(path) {
                         Glyph::ChevronDown
                     } else {
                         Glyph::ChevronRight
@@ -265,10 +452,9 @@ impl Files {
                 )
                 .child(icon(Glyph::Folder).text_color(p.muted))
                 .child(label(name.clone()))
-                .child(key_label(count.to_string(), cx))
                 .into_any_element(),
             TreeRow::File { index: file, depth } => {
-                let path = self.files[self.matches[*file]].clone();
+                let path = self.matched_path(*file).to_owned();
                 let name = if prefs(cx).flat_files || !self.search.read(cx).value().is_empty() {
                     path.to_string_lossy()
                 } else {
@@ -278,7 +464,9 @@ impl Files {
                 let owner = cx.weak_entity();
                 base.aria_label(path.to_string_lossy().into_owned())
                     .pl(px(43. + *depth as f32 * 18.))
-                    .child(file_icon(&name, cx))
+                    .when(!prefs(cx).hide_project_file_icons, |el| {
+                        el.child(file_icon(&name, cx))
+                    })
                     .child(
                         label(name.into_owned())
                             .flex_1()
@@ -290,35 +478,45 @@ impl Files {
                         let path = path.clone();
                         let display = path.to_string_lossy().to_string();
                         let open = path.clone();
-                        let history = display.clone();
-                        let blame = display.clone();
-                        let compare = display.clone();
+                        let history = path.clone();
+                        let blame = path.clone();
+                        let compare = path.clone();
                         let mut menu = menu
                             .item(menu_item(
                                 &owner,
                                 tr("Open File", "打开文件"),
-                                move |_, _, cx| cx.emit(FileAction::Open(open.clone())),
+                                move |_, _, cx| {
+                                    cx.emit(FileAction::File(PathAction::Open, open.clone()))
+                                },
                             ))
                             .item(menu_item(
                                 &owner,
                                 tr("File History", "文件历史"),
-                                move |_, _, cx| cx.emit(FileAction::History(history.clone())),
+                                move |_, _, cx| {
+                                    cx.emit(FileAction::File(PathAction::History, history.clone()))
+                                },
                             ))
                             .item(menu_item(
                                 &owner,
                                 tr("Annotate", "逐行注释"),
-                                move |_, _, cx| cx.emit(FileAction::Blame(blame.clone())),
+                                move |_, _, cx| {
+                                    cx.emit(FileAction::File(PathAction::Blame, blame.clone()))
+                                },
                             ))
                             .item(menu_item(
                                 &owner,
                                 tr("Compare with Revision…", "与修订版本比较…"),
-                                move |_, _, cx| cx.emit(FileAction::Compare(compare.clone())),
+                                move |_, _, cx| {
+                                    cx.emit(FileAction::File(PathAction::Compare, compare.clone()))
+                                },
                             ));
                         if working {
                             menu = menu.item(menu_item(
                                 &owner,
                                 tr("Compare with Clipboard", "与剪贴板比较"),
-                                move |_, _, cx| cx.emit(FileAction::Clipboard(path.clone())),
+                                move |_, _, cx| {
+                                    cx.emit(FileAction::File(PathAction::Clipboard, path.clone()))
+                                },
                             ));
                         }
                         menu.separator().item(
@@ -342,11 +540,10 @@ impl Render for Files {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let project_root = self.root.clone();
         let directory = std::env::var_os("HOME")
             .and_then(|home| self.root.strip_prefix(home).ok())
             .map(|relative| Path::new("~").join(relative))
-            .unwrap_or_else(|| project_root.clone())
+            .unwrap_or_else(|| self.root.clone())
             .display()
             .to_string();
         let owner = cx.weak_entity();
@@ -366,10 +563,29 @@ impl Render for Files {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                if !this.focus.is_focused(w) || !this.root_open {
+                if !this.focus.is_focused(w) {
                     return;
                 }
-                let next = match e.keystroke.key.as_str() {
+                let key = &e.keystroke;
+                let text = key.key_char.as_deref().unwrap_or(&key.key);
+                if !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && text.chars().count() == 1
+                    && !text.chars().any(char::is_control)
+                {
+                    this.search(true, w, cx);
+                    this.search
+                        .update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
+                    this.selected = Some(0);
+                    this.layout(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if !this.root_open {
+                    return;
+                }
+                let next = match key.key.as_str() {
                     "up" => this.selected.unwrap_or(0).saturating_sub(1),
                     "down" => this.selected.map_or(0, |i| i + 1),
                     "enter" => {
@@ -385,90 +601,6 @@ impl Render for Files {
                 this.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                 cx.notify();
             }))
-            .child(
-                h_flex()
-                    .h(px(40.))
-                    .w_full()
-                    .px(px(10.))
-                    .gap(px(3.))
-                    .flex_shrink_0()
-                    .child(label(tr("Project", "项目")).font_weight(FontWeight::SEMIBOLD))
-                    .when_some(self.revision.as_deref(), |el, oid| {
-                        el.child(key_label(short_oid(oid).to_owned(), cx)).child(
-                            tool("reset-tree", Glyph::X, tr("Working Tree", "工作树"))
-                                .with_size(px(20.))
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(FileAction::Worktree))),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        tool(
-                            "search-project",
-                            Glyph::Search,
-                            tr("Find File  ⌘F", "查找文件  ⌘F"),
-                        )
-                        .with_size(px(20.))
-                        .selected(self.searching)
-                        .on_click(
-                            cx.listener(|this, _, w, cx| this.search(!this.searching, w, cx)),
-                        ),
-                    )
-                    .child(
-                        tool(
-                            "locate-project",
-                            Glyph::Crosshair,
-                            tr("Select Opened File", "定位当前文件"),
-                        )
-                        .with_size(px(20.))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FileAction::Locate))),
-                    )
-                    .child(
-                        tool(
-                            "collapse-project",
-                            Glyph::ChevronsDownUp,
-                            tr("Collapse All", "全部折叠"),
-                        )
-                        .with_size(px(20.))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.expanded.clear();
-                            this.selected = None;
-                            this.root_open = true;
-                            this.search(false, w, cx);
-                            this.layout(cx);
-                        })),
-                    )
-                    .child(
-                        tool(
-                            "project-options",
-                            Glyph::EllipsisVertical,
-                            tr("View Options", "视图选项"),
-                        )
-                        .with_size(px(20.))
-                        .dropdown_menu(move |menu, _, cx| {
-                            let flat = prefs(cx).flat_files;
-                            let root = project_root.clone();
-                            menu.item(
-                                PopupMenuItem::new(tr("Group by Directory", "按目录分组"))
-                                    .checked(!flat)
-                                    .on_click(move |_, w, cx| {
-                                        cx.global_mut::<Settings>()
-                                            .update_preferences(|prefs| prefs.flat_files = !flat);
-                                        save_settings(w, cx);
-                                        cx.refresh_windows();
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(tr("Reveal in Finder", "在访达中显示"))
-                                    .on_click(move |_, _, cx| cx.reveal_path(&root)),
-                            )
-                        }),
-                    )
-                    .child(
-                        tool("hide-project", Glyph::Minus, tr("Hide Project", "隐藏项目"))
-                            .with_size(px(20.))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FileAction::Hide))),
-                    ),
-            )
             .when(self.searching, |el| {
                 el.child(
                     div()
@@ -484,6 +616,7 @@ impl Render for Files {
                         }))
                         .child(
                             Input::new(&self.search)
+                                .when(p.glass, |field| field.bg(p.paper))
                                 .small()
                                 .id("find-project-file")
                                 .cleanable(true)
@@ -493,7 +626,7 @@ impl Render for Files {
                 )
             })
             .child(
-                div().px(px(10.)).flex_shrink_0().child(
+                div().px(px(11.)).flex_shrink_0().child(
                     h_flex()
                         .id("project-root")
                         .role(Role::TreeItem)
@@ -504,7 +637,7 @@ impl Render for Files {
                         .gap_1()
                         .px(px(3.))
                         .rounded(px(4.))
-                        .bg(p.hover)
+                        .hover(|row| row.bg(p.hover))
                         .cursor_pointer()
                         .child(
                             icon(if self.root_open {
@@ -518,10 +651,20 @@ impl Render for Files {
                         .child(icon(Glyph::Folder).size(px(15.)).text_color(p.muted))
                         .child(
                             label(name)
-                                .max_w(relative(0.45))
+                                .when(!prefs(cx).hide_project_root_path, |el| {
+                                    el.max_w(relative(0.45))
+                                })
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(key_label(directory, cx).flex_1().text_ellipsis_start())
+                        .when(!prefs(cx).hide_project_root_path, |row| {
+                            row.child(
+                                label(directory)
+                                    .text_color(p.muted)
+                                    .ml(px(3.))
+                                    .flex_1()
+                                    .text_ellipsis_start(),
+                            )
+                        })
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.root_open = !this.root_open;
                             this.selected = None;
@@ -532,7 +675,7 @@ impl Render for Files {
                 ),
             )
             .when(self.root_open, |el| {
-                el.child(div().flex_1().min_h_0().px(px(10.)).child(list))
+                el.child(div().flex_1().min_h_0().px(px(11.)).child(list))
             })
     }
 }

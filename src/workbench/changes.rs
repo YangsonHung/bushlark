@@ -1,3 +1,4 @@
+mod drag;
 mod groups;
 mod lists;
 mod toolbar;
@@ -13,7 +14,6 @@ use bushlark_core::{
 use gpui_kit::component::{
     Disableable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
-    checkbox::Checkbox,
     h_flex,
     input::{Escape, Input, Textarea},
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
@@ -23,6 +23,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder, *};
 
+use super::selection::commit_checkbox;
 use super::{Panel, Workbench};
 use crate::settings::{Settings, language, save_settings};
 use crate::ui::{
@@ -33,6 +34,15 @@ use crate::ui::{
     tool,
 };
 use groups::{has_index, has_worktree};
+
+fn file_count(count: usize, cx: &App) -> String {
+    let tr = language(cx);
+    if count == 1 {
+        tr("1 file", "1 个文件").to_owned()
+    } else {
+        format!("{count} {}", tr("files", "个文件"))
+    }
+}
 
 impl Workbench {
     pub(super) fn file_action(
@@ -145,7 +155,6 @@ impl Workbench {
         if file.worktree_status != '?' {
             let path = file.path.clone();
             let annotate = path.clone();
-            let list = path.clone();
             menu = menu
                 .item(menu_item(
                     owner,
@@ -157,28 +166,9 @@ impl Workbench {
                         this.annotate(annotate.clone(), None, w, cx)
                     })
                     .disabled(file.worktree_status == 'D'),
-                )
-                .separator()
-                .item(menu_item(
-                    owner,
-                    tr("New Changelist…", "新建更改列表…"),
-                    move |this, w, cx| this.list_form(None, Some(list.clone()), w, cx),
-                ));
-            let lists = &cx.global::<Settings>().repositories[self.session.root()].lists;
-            if !lists.is_empty() {
-                for target in std::iter::once(None).chain(lists.keys().cloned().map(Some)) {
-                    let path = file.path.clone();
-                    let caption = format!(
-                        "{} {}",
-                        tr("Move to", "移至"),
-                        target.as_deref().unwrap_or(tr("Changes", "更改"))
-                    );
-                    menu = menu.item(menu_item(owner, caption, move |this, w, cx| {
-                        this.move_file(&path, target.as_deref(), w, cx)
-                    }));
-                }
-            }
+                );
         }
+        menu = self.move_menu(menu, vec![file.clone()], owner, cx);
         let path = self.session.root().join(&file.path);
         menu.item(
             PopupMenuItem::new(tr("Reveal in Finder", "在访达中显示"))
@@ -513,6 +503,7 @@ impl Workbench {
             tr("Commit", "提交")
         };
         let head = self.data.status.head.oid();
+        let amend_disabled = head.is_none() || self.data.operation.is_some();
         let last_commit = head.map(|oid| {
             let owner = cx.weak_entity();
             let oid = oid.to_owned();
@@ -576,11 +567,17 @@ impl Workbench {
                     .flex_shrink_0()
                     .h(px(24.))
                     .child(
-                        Checkbox::new("amend")
-                            .label(tr("Amend", "修订"))
-                            .checked(self.amend)
-                            .disabled(head.is_none() || self.data.operation.is_some())
-                            .on_change(cx.listener(|this, _, w, cx| this.toggle_amend(w, cx))),
+                        commit_checkbox(
+                            "amend",
+                            tr("Amend", "修订"),
+                            self.amend,
+                            false,
+                            cx,
+                            cx.listener(|this, _, w, cx| this.toggle_amend(w, cx)),
+                        )
+                        .disabled(amend_disabled)
+                        .when(amend_disabled, |el| el.opacity(0.5))
+                        .child(tr("Amend", "修订")),
                     )
                     .children(last_commit)
                     .child(history),
@@ -594,6 +591,7 @@ impl Workbench {
                     .child(
                         Textarea::new(&self.message)
                             .aria_label(tr("Commit message", "提交说明"))
+                            .when(p.glass, |field| field.bg(p.paper))
                             .h(relative(1.))
                             .rounded(px(4.))
                             .disabled(self.busy.is_some()),
@@ -620,10 +618,10 @@ impl Workbench {
 
     pub(super) fn changes_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let tr = language(cx);
+        let p = palette(cx);
         let tree = Rc::new(self.change_rows(cx));
         v_flex()
             .size_full()
-            .bg(palette(cx).surface)
             .rounded_b(px(9.))
             .child(self.changes_toolbar(&tree, cx))
             .when(self.show_filter, |el| {
@@ -641,6 +639,7 @@ impl Workbench {
                         }))
                         .child(
                             Input::new(&self.file_filter)
+                                .when(p.glass, |field| field.bg(p.paper))
                                 .small()
                                 .cleanable(true)
                                 .prefix(icon(Glyph::Search))

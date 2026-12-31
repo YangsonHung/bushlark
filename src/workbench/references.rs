@@ -1,11 +1,11 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use bushlark_core::{
     HeadState, HistoryRef, HistoryRefKind, RemoteRefAction, RepositoryOperation as Op, StashEntry,
-    StoredSource, WorktreeSession,
+    StoredSource, WorktreeInfo, WorktreeSession,
 };
 use gpui_kit::component::{
     Disableable, Selectable, Sizable, WindowExt,
@@ -23,7 +23,7 @@ use super::{
     Panel, Workbench, WorkbenchEvent,
     diff::{Content, Origin},
 };
-use crate::settings::{Settings, language, save_settings};
+use crate::settings::{Settings, language};
 use crate::shortcuts::{
     CheckoutRevision, ManageRemotes, NewShelf, NewStash, NewTag, ShowShelves, ShowWorktrees,
 };
@@ -34,8 +34,15 @@ use crate::ui::{
     theme::{Region, palette},
     tool,
 };
+use crate::workspace::Projects;
 
-#[derive(Default)]
+struct BranchSource<'a> {
+    repo: &'a Workbench,
+    owner: WeakEntity<Workbench>,
+    index: Option<usize>,
+}
+
+#[derive(Clone, Default)]
 pub(super) struct BranchFolders {
     expand_all: Option<bool>,
     choices: HashMap<String, bool>,
@@ -100,6 +107,7 @@ fn reference_row(
 impl Workbench {
     fn favorite(&self, reference: &HistoryRef, cx: &App) -> bool {
         cx.global::<Settings>().repositories[self.session.root()]
+            .project
             .favorites
             .contains(&reference.id)
     }
@@ -110,11 +118,12 @@ impl Workbench {
             .repositories
             .get_mut(self.session.root())
             .unwrap()
+            .project
             .favorites;
         if !favorites.remove(id) {
             favorites.insert(id.to_owned());
         }
-        save_settings(w, cx);
+        self.save_project(w, cx);
         cx.notify();
     }
 
@@ -168,6 +177,41 @@ impl Workbench {
         }
     }
 
+    pub(super) fn switch_branch_menu(
+        &self,
+        mut menu: PopupMenu,
+        owner: &WeakEntity<Self>,
+        cx: &App,
+    ) -> PopupMenu {
+        let mut locals = self
+            .data
+            .references
+            .iter()
+            .filter(|r| r.kind == HistoryRefKind::Local)
+            .peekable();
+        if locals.peek().is_some() {
+            for branch in locals {
+                let name = branch.name.clone();
+                let current = self.current_branch(branch);
+                menu = menu.item(
+                    menu_item(owner, name.clone(), move |this, w, cx| {
+                        this.op("git switch", Op::SwitchBranch { name: name.clone() }, w, cx);
+                    })
+                    .checked(current)
+                    .disabled(current),
+                );
+            }
+            menu = menu.separator();
+        }
+        menu.item(menu_item(
+            owner,
+            language(cx)("New Branch…", "新建分支…"),
+            |this, w, cx| this.create_branch(None, w, cx),
+        ))
+        .scrollable(true)
+        .max_h(px(380.))
+    }
+
     pub(super) fn branch_menu(
         &self,
         mut menu: PopupMenu,
@@ -183,7 +227,7 @@ impl Workbench {
             HistoryRefKind::Local => {
                 let branch = name.clone();
                 menu = menu.item(
-                    menu_item(owner, tr("Check Out", "签出"), move |this, w, cx| {
+                    Self::root_menu_item(owner, tr("Check Out", "签出"), move |this, w, cx| {
                         this.op(
                             "git switch",
                             Op::SwitchBranch {
@@ -201,7 +245,7 @@ impl Workbench {
                 let branch = name.clone();
                 let source = name.clone();
                 menu = menu
-                    .item(menu_item(
+                    .item(Self::root_menu_item(
                         owner,
                         tr("Track and Check Out…", "跟踪并签出…"),
                         move |this, w, cx| {
@@ -226,7 +270,7 @@ impl Workbench {
                             );
                         },
                     ))
-                    .item(menu_item(
+                    .item(Self::root_menu_item(
                         owner,
                         tr("Pull into Current…", "拉取到当前分支…"),
                         move |this, w, cx| this.pull_form(Some(source.clone()), w, cx),
@@ -236,12 +280,12 @@ impl Workbench {
                 let oid = reference.oid.clone();
                 let tag = reference.clone();
                 menu = menu
-                    .item(menu_item(
+                    .item(Self::root_menu_item(
                         owner,
                         tr("Check Out Tag…", "签出标签…"),
                         move |this, w, cx| this.checkout_revision(oid.clone(), w, cx),
                     ))
-                    .item(menu_item(
+                    .item(Self::root_menu_item(
                         owner,
                         tr("Push Tag…", "推送标签…"),
                         move |this, w, cx| {
@@ -264,42 +308,42 @@ impl Workbench {
         let merge = reference.id.clone();
         let rebase = reference.id.clone();
         menu = menu
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Show History", "查看历史"),
                 move |this, w, cx| this.select_scope(Some(selected.clone()), false, w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("New Branch from Here…", "从此处新建分支…"),
                 move |this, w, cx| this.create_branch(Some(start.clone()), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("New Worktree…", "新建工作树…"),
                 move |this, w, cx| this.worktree_form(Some(add_tree.clone()), w, cx),
             ))
             .separator()
             .item(
-                menu_item(
+                Self::root_menu_item(
                     owner,
                     tr("Compare Branch Histories", "比较分支历史"),
                     move |this, w, cx| this.compare_branches(branches.clone(), w, cx),
                 )
                 .disabled(current),
             )
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Compare with HEAD", "与 HEAD 比较"),
                 move |this, w, cx| this.compare(compare.clone(), Some("HEAD".into()), w, cx),
             ))
-            .item(menu_item(
+            .item(Self::root_menu_item(
                 owner,
                 tr("Compare with Working Tree", "与工作树比较"),
                 move |this, w, cx| this.compare(local.clone(), None, w, cx),
             ))
             .item(
-                menu_item(
+                Self::root_menu_item(
                     owner,
                     tr("Merge into Current…", "合并到当前分支…"),
                     move |this, w, cx| this.integration_form(false, merge.clone(), w, cx),
@@ -307,7 +351,7 @@ impl Workbench {
                 .disabled(current),
             )
             .item(
-                menu_item(
+                Self::root_menu_item(
                     owner,
                     tr("Rebase Current onto This…", "将当前分支变基到此处…"),
                     move |this, w, cx| this.integration_form(true, rebase.clone(), w, cx),
@@ -316,7 +360,7 @@ impl Workbench {
             )
             .separator()
             .item(
-                menu_item(owner, tr("Favorite", "收藏"), move |this, w, cx| {
+                Self::root_menu_item(owner, tr("Favorite", "收藏"), move |this, w, cx| {
                     this.toggle_favorite(&favorite, w, cx);
                 })
                 .checked(self.favorite(reference, cx)),
@@ -327,7 +371,7 @@ impl Workbench {
             );
         if reference.kind == HistoryRefKind::Local {
             let name = name.clone();
-            menu = menu.item(menu_item(
+            menu = menu.item(Self::root_menu_item(
                 owner,
                 tr("Rename…", "重命名…"),
                 move |this, w, cx| {
@@ -358,7 +402,7 @@ impl Workbench {
                     menu.separator()
                 })
                 .item(
-                    menu_item(owner, title, move |this, w, cx| {
+                    Self::root_menu_item(owner, title, move |this, w, cx| {
                         this.delete_reference(&target, w, cx)
                     })
                     .disabled(!self.can_delete_reference(reference))
@@ -368,7 +412,7 @@ impl Workbench {
         if reference.kind == HistoryRefKind::Tag {
             let remote = reference.clone();
             menu = menu.item(
-                menu_item(
+                Self::root_menu_item(
                     owner,
                     tr("Delete Remote Tag…", "删除远程标签…"),
                     move |this, w, cx| {
@@ -479,6 +523,7 @@ impl Workbench {
 
     fn branch_folder(
         &self,
+        source: &BranchSource<'_>,
         folder: Folder<'_>,
         name: &str,
         path: String,
@@ -490,12 +535,13 @@ impl Workbench {
             .filtered_folders
             .as_ref()
             .unwrap_or(&self.branch_folders);
+        let repository = source.index.filter(|_| depth == 1);
         let expanded = state
             .choices
             .get(&path)
             .copied()
             .or(state.expand_all)
-            .unwrap_or(depth == 0 || folder.contains_current);
+            .unwrap_or(depth == 0 || repository.is_some() || folder.contains_current);
         let key = path.clone();
         let row = reference_row(
             SharedString::from(format!("ref-folder-{path}")),
@@ -514,11 +560,14 @@ impl Workbench {
             .size(px(13.))
             .text_color(p.muted),
         )
-        .child(icon(Glyph::Folder).size(px(15.)).text_color(p.muted))
-        .child(label(name.to_owned()))
-        .when(depth == 0, |row| {
-            row.child(key_label(folder.count.to_string(), cx))
+        .map(|row| match repository {
+            Some(index) => row.child(Self::root_marker(index, cx)),
+            None => row.child(icon(Glyph::Folder).size(px(15.)).text_color(p.muted)),
         })
+        .child(label(name.to_owned()).flex_1().when(
+            repository.is_some() && source.owner.entity_id() == cx.entity_id(),
+            |name| name.font_weight(FontWeight::SEMIBOLD),
+        ))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.branch_folders_mut()
                 .choices
@@ -537,27 +586,37 @@ impl Workbench {
                 folder
                     .pinned
                     .into_iter()
-                    .map(|r| self.branch_leaf(r, depth + 1, cx)),
+                    .map(|r| self.branch_leaf(source, r, depth + 1, cx)),
             )
             .children(folder.children.into_iter().map(|(name, child)| {
-                self.branch_folder(child, name, format!("{path}/{name}"), depth + 1, cx)
+                self.branch_folder(source, child, name, format!("{path}/{name}"), depth + 1, cx)
             }))
             .children(
                 folder
                     .branches
                     .into_iter()
-                    .map(|r| self.branch_leaf(r, depth + 1, cx)),
+                    .map(|r| self.branch_leaf(source, r, depth + 1, cx)),
             )
             .into_any_element()
     }
 
-    fn branch_leaf(&self, reference: &HistoryRef, depth: usize, cx: &Context<Self>) -> AnyElement {
+    fn branch_leaf(
+        &self,
+        source: &BranchSource,
+        reference: &HistoryRef,
+        depth: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let tr = language(cx);
         let p = palette(cx);
         let id = reference.id.clone();
-        let selected = self.log.scope.as_ref() == Some(&id);
-        let current = self.current_branch(reference);
-        let favorite = self.favorite(reference, cx);
+        let key = source
+            .index
+            .map_or_else(|| id.clone(), |i| format!("{i}-{id}"));
+        let selected =
+            source.owner.entity_id() == cx.entity_id() && self.log.scope.as_ref() == Some(&id);
+        let current = source.repo.current_branch(reference);
+        let favorite = source.repo.favorite(reference, cx);
         let (glyph, color) = match reference.kind {
             _ if current => (Glyph::Tag, p.warn),
             _ if favorite => (Glyph::StarFill, p.warn),
@@ -571,12 +630,13 @@ impl Workbench {
         } else {
             reference.name.clone()
         };
-        let owner = cx.weak_entity();
+        let owner = source.owner.clone();
+        let select = owner.clone();
         let menu_owner = owner.clone();
         let target = reference.clone();
         let context = target.clone();
         let more = tool(
-            SharedString::from(format!("ref-actions-{id}")),
+            SharedString::from(format!("ref-actions-{key}")),
             Glyph::Ellipsis,
             tr("Branch actions", "分支操作"),
         )
@@ -589,7 +649,7 @@ impl Workbench {
                 .unwrap()
         });
         reference_row(
-            SharedString::from(format!("ref-{id}")),
+            SharedString::from(format!("ref-{key}")),
             depth + 1,
             selected,
             cx,
@@ -609,9 +669,12 @@ impl Workbench {
                 .child(more),
         )
         .tooltip(move |w, cx| Tooltip::new(full_name.clone()).build(w, cx))
-        .on_click(
-            cx.listener(move |this, _, w, cx| this.select_scope(Some(id.clone()), false, w, cx)),
-        )
+        .on_click(move |_, w, cx| {
+            let _ = select.update(cx, |this, cx| {
+                this.select_scope(Some(id.clone()), false, w, cx);
+                cx.emit(WorkbenchEvent::Activate);
+            });
+        })
         .test_support()
         .context_menu(move |menu, _, cx| {
             owner
@@ -859,27 +922,16 @@ impl Workbench {
             .min_h_0()
             .overflow_y_scroll()
             .px_1();
-        for (id, name, glyph, all) in [
-            (
-                "scope-all",
-                tr("All branches", "全部分支"),
-                Glyph::GitGraph,
-                true,
-            ),
-            ("scope-head", head, Glyph::GitCommitHorizontal, false),
-        ] {
-            let selected = self.log.scope.is_none() && self.log.filters.all_branches == all;
-            list = list.child(
-                reference_row(id, 1, selected, cx)
-                    .aria_label(name)
-                    .child(icon(glyph).size(px(15.)).text_color(p.muted))
-                    .child(label(name))
-                    .on_click(
-                        cx.listener(move |this, _, w, cx| this.select_scope(None, all, w, cx)),
-                    )
-                    .test_support(),
-            );
-        }
+        let grouped = self.combined_log(cx).is_some();
+        let projects = Projects::roots(cx);
+        let selected = !grouped && self.log.scope.is_none() && !self.log.filters.all_branches;
+        list = list.child(
+            reference_row("scope-head", 1, selected, cx)
+                .aria_label(head)
+                .child(label(head))
+                .on_click(cx.listener(|this, _, w, cx| this.select_scope(None, false, w, cx)))
+                .test_support(),
+        );
 
         for (kind, group, path) in [
             (HistoryRefKind::Local, tr("Local", "本地分支"), "refs/heads"),
@@ -890,28 +942,102 @@ impl Workbench {
             ),
             (HistoryRefKind::Tag, tr("Tags", "标签"), "refs/tags"),
         ] {
-            let mut root = Folder::default();
-            for reference in self.data.references.iter().filter(|r| r.kind == kind) {
-                if !search.is_empty() && !reference.name.to_lowercase().contains(&search) {
-                    continue;
-                }
-                root.count += 1;
-                let current = self.current_branch(reference);
-                let mut folder = &mut root;
-                if let Some((parent, _)) = reference.name.rsplit_once('/') {
-                    for part in parent.split('/') {
-                        folder = folder.children.entry(part).or_default();
-                        folder.contains_current |= current;
+            let grouped = projects.len() > 1;
+            let mut trees = Vec::new();
+            for (index, view) in projects.iter().enumerate() {
+                let repo = if view.entity_id() == cx.entity_id() {
+                    self
+                } else {
+                    view.read(cx)
+                };
+                let name = repo.root_label();
+                let matches_root = grouped && name.to_lowercase().contains(&search);
+                let mut root = Folder::default();
+                for reference in repo.data.references.iter().filter(|r| r.kind == kind) {
+                    if !matches_root
+                        && !search.is_empty()
+                        && !reference.name.to_lowercase().contains(&search)
+                    {
+                        continue;
+                    }
+                    root.count += 1;
+                    let current = repo.current_branch(reference);
+                    let mut folder = &mut root;
+                    if let Some((parent, _)) = reference.name.rsplit_once('/') {
+                        for part in parent.split('/') {
+                            folder = folder.children.entry(part).or_default();
+                            folder.contains_current |= current;
+                        }
+                    }
+                    if current || repo.favorite(reference, cx) {
+                        folder.pinned.push(reference);
+                    } else {
+                        folder.branches.push(reference);
                     }
                 }
-                if current || self.favorite(reference, cx) {
-                    folder.pinned.push(reference);
+                if root.count == 0 && !(grouped && search.is_empty() && kind != HistoryRefKind::Tag)
+                {
+                    continue;
+                }
+                let source = BranchSource {
+                    repo,
+                    owner: view.downgrade(),
+                    index: grouped.then_some(index),
+                };
+                if grouped {
+                    trees.push(self.branch_folder(
+                        &source,
+                        root,
+                        &name,
+                        format!("{path}/{index}"),
+                        1,
+                        cx,
+                    ));
                 } else {
-                    folder.branches.push(reference);
+                    list = list.child(self.branch_folder(&source, root, group, path.into(), 0, cx));
                 }
             }
-            if root.count > 0 {
-                list = list.child(self.branch_folder(root, group, path.into(), 0, cx));
+            if !trees.is_empty() {
+                let state = self
+                    .filtered_folders
+                    .as_ref()
+                    .unwrap_or(&self.branch_folders);
+                let expanded = state
+                    .choices
+                    .get(path)
+                    .copied()
+                    .or(state.expand_all)
+                    .unwrap_or(true);
+                list = list.child(
+                    reference_row(
+                        SharedString::from(format!("ref-folder-{path}")),
+                        0,
+                        false,
+                        cx,
+                    )
+                    .aria_label(group)
+                    .aria_expanded(expanded)
+                    .child(
+                        icon(if expanded {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        })
+                        .size(px(13.))
+                        .text_color(p.muted),
+                    )
+                    .child(label(group).font_weight(FontWeight::SEMIBOLD))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.branch_folders_mut()
+                            .choices
+                            .insert(path.into(), !expanded);
+                        cx.notify();
+                    }))
+                    .test_support(),
+                );
+                if expanded {
+                    list = list.children(trees);
+                }
             }
         }
         v_flex()
@@ -1206,6 +1332,42 @@ impl Workbench {
             .collect()
     }
 
+    fn remove_worktree_form(&self, expected: WorktreeInfo, w: &mut Window, cx: &mut Context<Self>) {
+        let tr = language(cx);
+        let path = Path::new(&expected.path);
+        let saved = cx.global::<Settings>().repositories.get(path);
+        let (title, operation) = if let Some(saved) = saved {
+            let workspace = serde_json::to_vec_pretty(&saved.project)
+                .expect("project preferences are serializable");
+            (
+                tr(
+                    "Remove Worktree, Files and Local Settings?",
+                    "移除工作树、文件和本地项目设置？",
+                ),
+                Op::RemoveWorktreeWithSettings {
+                    expected: expected.clone(),
+                    workspace,
+                },
+            )
+        } else {
+            (
+                tr("Remove Worktree and Files?", "移除工作树及其文件？"),
+                Op::RemoveWorktree {
+                    expected: expected.clone(),
+                },
+            )
+        };
+        self.op_form(
+            Form::new(title, tr("Remove", "移除"))
+                .danger()
+                .note(expected.path),
+            "git worktree remove",
+            w,
+            cx,
+            move |_| operation.clone(),
+        );
+    }
+
     fn worktree_items(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let tr = language(cx);
         let p = palette(cx);
@@ -1291,24 +1453,7 @@ impl Workbench {
                                         &owner,
                                         tr("Remove…", "移除…"),
                                         move |this, w, cx| {
-                                            let expected = remove.clone();
-                                            this.op_form(
-                                                Form::new(
-                                                    tr(
-                                                        "Remove Worktree and Files?",
-                                                        "移除工作树及其文件？",
-                                                    ),
-                                                    tr("Remove", "移除"),
-                                                )
-                                                .danger()
-                                                .note(expected.path.clone()),
-                                                "git worktree remove",
-                                                w,
-                                                cx,
-                                                move |_| Op::RemoveWorktree {
-                                                    expected: expected.clone(),
-                                                },
-                                            );
+                                            this.remove_worktree_form(remove.clone(), w, cx);
                                         },
                                     )
                                     .disabled(locked)
@@ -1437,6 +1582,27 @@ impl Workbench {
                 );
                 self.shelf_view(cx)
             }
+            Panel::Submodules => {
+                header = header
+                    .child(
+                        tool(
+                            "add-module",
+                            Glyph::Plus,
+                            tr("Add Submodule…", "添加子模块…"),
+                        )
+                        .disabled(self.busy.is_some())
+                        .on_click(cx.listener(|this, _, w, cx| this.add_module(w, cx))),
+                    )
+                    .child(
+                        tool("refresh-modules", Glyph::RefreshCw, tr("Refresh", "刷新"))
+                            .on_click(cx.listener(|this, _, w, cx| this.refresh(true, w, cx))),
+                    );
+                list.when(self.modules.is_empty(), |el| {
+                    el.child(key_label(tr("No submodules", "没有子模块"), cx).p_2())
+                })
+                .child(self.nested_view(cx))
+                .into_any_element()
+            }
             Panel::Worktrees => {
                 header = header
                     .child(
@@ -1514,6 +1680,10 @@ impl Workbench {
                         )
                         .separator()
                         .item(
+                            PopupMenuItem::new(tr("Submodules", "子模块"))
+                                .action(Box::new(crate::shortcuts::ShowSubmodules)),
+                        )
+                        .item(
                             PopupMenuItem::new(tr("Stash Changes…", "贮藏更改…"))
                                 .action(Box::new(NewStash)),
                         )
@@ -1533,7 +1703,6 @@ impl Workbench {
         );
         v_flex()
             .size_full()
-            .bg(p.surface)
             .rounded(px(9.))
             .font_family(Region::Sidebar.font(cx))
             .child(header)

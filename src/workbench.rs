@@ -13,6 +13,7 @@ mod push;
 pub(crate) mod rail;
 mod rebase;
 mod references;
+mod roots;
 mod search;
 mod selection;
 mod tabs;
@@ -41,6 +42,7 @@ use crate::ui::head_label;
 use dock::TerminalTabs;
 use files::Files;
 use history::History;
+pub(crate) use history::ProjectLog;
 use rail::{Tool, ToolRail};
 use selection::CommitSelection;
 use tabs::{Detached, Document, LogTab};
@@ -49,6 +51,10 @@ use watch::watch_repository;
 pub enum WorkbenchEvent {
     Open(PathBuf),
     Activate,
+    SelectRoot(PathBuf),
+    ModulesChanged,
+    CatalogChanged,
+    HistoryChanged,
     Updated,
     HeadChanged,
 }
@@ -85,6 +91,7 @@ enum Panel {
     Changes,
     Stashes,
     Worktrees,
+    Submodules,
     Shelves,
     Remotes,
 }
@@ -99,6 +106,7 @@ enum CompactPane {
 pub struct Workbench {
     pub session: Arc<WorktreeSession>,
     pub common_dir: PathBuf,
+    pub project_root: PathBuf,
     pub writes: Arc<Mutex<()>>,
     pub name: String,
     pub branch: String,
@@ -127,7 +135,7 @@ pub struct Workbench {
     file_filter: Entity<InputState>,
     checked: Entity<CommitSelection>,
     shelves: Vec<bushlark_core::ShelfEntry>,
-    modules: Vec<bushlark_core::SubmoduleInfo>,
+    pub modules: Vec<bushlark_core::SubmoduleInfo>,
     nested: Vec<PathBuf>,
     shallow: bool,
     deleted_tag: Option<HistoryRef>,
@@ -144,6 +152,7 @@ pub struct Workbench {
     branch_filter: Entity<InputState>,
     files: Entity<Files>,
     log: History,
+    pub project_log: bool,
     log_tabs: Vec<LogTab>,
     active_log: usize,
     tabs: Vec<Document>,
@@ -173,6 +182,7 @@ impl Workbench {
         let branch = head_label(&summary.head);
         let rail = ToolRail::new(
             cx.global::<Settings>().repositories[session.root()]
+                .project
                 .rail
                 .clone(),
         );
@@ -247,12 +257,12 @@ impl Workbench {
         });
         let checked = cx.new(|_| CommitSelection::default());
         cx.observe(&checked, |_, _, cx| cx.notify()).detach();
-        let mut chinese = appearance_prefs(cx).chinese;
+        let mut locale = appearance_prefs(cx).locale;
         cx.observe_global_in::<Settings>(window, move |this, w, cx| {
-            if chinese == appearance_prefs(cx).chinese {
+            if locale == appearance_prefs(cx).locale {
                 return;
             }
-            chinese = appearance_prefs(cx).chinese;
+            locale = appearance_prefs(cx).locale;
             let tr = language(cx);
             this.log.search.update(cx, |field, cx| {
                 field.set_placeholder(tr("Text or hash", "文本或哈希"), w, cx)
@@ -287,6 +297,7 @@ impl Workbench {
         })
         .detach();
         Self {
+            project_root: session.root().to_path_buf(),
             session: Arc::new(session),
             common_dir,
             writes,
@@ -339,6 +350,7 @@ impl Workbench {
             branch_filter,
             files,
             log,
+            project_log: true,
             log_tabs: vec![LogTab::default()],
             active_log: 0,
             tabs: vec![],
@@ -355,6 +367,21 @@ impl Workbench {
         let draft = self.message.read(cx).value();
         (!draft.trim().is_empty() && draft.as_str() != self.data.suggested_message())
             || self.tabs.iter().any(|tab| tab.needs_confirmation(cx))
+    }
+
+    pub fn focus_root(&mut self, previous: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let previous = previous.read(cx);
+        self.branch_folders.clone_from(&previous.branch_folders);
+        self.branches_open = previous.branches_open;
+        if self.active_tab.is_none() {
+            self.log.focus.focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
     }
 
     pub fn can_close(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -385,6 +412,43 @@ impl Workbench {
         };
         window.push_notification(Notification::error(message), cx);
         cx.notify();
+    }
+
+    pub fn save_project(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep the user's copy authoritative until the checked write succeeds,
+        // including when the window closes while Git is checking the index.
+        let state = cx
+            .global_mut::<Settings>()
+            .repositories
+            .get_mut(self.session.root())
+            .unwrap();
+        state.project_pending = true;
+        let local = state.project.local;
+        save_settings(window, cx);
+        if !local {
+            return;
+        }
+        self.query(
+            window,
+            cx,
+            WorktreeSession::check_project_settings,
+            |this, (), window, cx| {
+                let root = this.session.root();
+                let state = cx
+                    .global_mut::<Settings>()
+                    .repositories
+                    .get_mut(root)
+                    .unwrap();
+                if let Err(error) = state.project.write(root) {
+                    let message =
+                        language(cx)("Could not save project settings.", "无法保存项目设置。");
+                    window.push_notification(Notification::error(format!("{message} {error}")), cx);
+                    return;
+                }
+                state.project_pending = false;
+                save_settings(window, cx);
+            },
+        );
     }
 
     fn query<T: Send + 'static>(
@@ -527,6 +591,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_stale_change_drag(&data.status, window, cx);
         let head_changed = self.data.status.head != data.status.head;
         if self.data.suggested_message() != data.suggested_message()
             && self.message.read(cx).value().as_str() == self.data.suggested_message()
@@ -567,12 +632,7 @@ impl Workbench {
             save_settings(window, cx);
         }
         self.checked.update(cx, |selection, cx| {
-            selection.update_files(
-                &self.data.status.files,
-                &data.status.files,
-                data.operation.is_some(),
-                &cx.global::<Settings>().repositories[root],
-            );
+            selection.update_files(&data.status.files, data.operation.is_some());
             cx.notify();
         });
         if data.operation.as_ref().is_some_and(|op| op.conflicted) {
@@ -584,6 +644,25 @@ impl Workbench {
         self.snapshot_id += 1;
         if reload {
             self.load_log(false, window, cx);
+        }
+        self.query(
+            window,
+            cx,
+            WorktreeSession::submodules,
+            move |this, modules, _, cx| {
+                let changed = this.modules != modules;
+                if changed {
+                    this.modules = modules;
+                    this.files
+                        .update(cx, |files, cx| files.set_modules(&this.modules, cx));
+                }
+                if changed || force {
+                    cx.emit(WorkbenchEvent::ModulesChanged);
+                }
+            },
+        );
+        if refs_changed || head_changed {
+            cx.emit(WorkbenchEvent::CatalogChanged);
         }
         self.update_panel(window, cx);
         self.read_files(window, cx);
